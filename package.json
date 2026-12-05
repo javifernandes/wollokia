@@ -1,0 +1,26 @@
+{
+  "name": "wollokia-local",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "local": "bash local.sh",
+    "start": "node server.mjs",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@ontahi/core": "link:../ontahi/packages/core",
+    "@ontahi/runtime-express": "link:../ontahi/packages/runtime-express",
+    "diff": "^9.0.0",
+    "effect": "3.21.0",
+    "express": "^4.22.2",
+    "react": "^18.3.0",
+    "react-diff-view": "^3.3.3",
+    "react-dom": "^18.3.0",
+    "react-markdown": "^10.1.0",
+    "wollok-ts-cli": "^1.1.1"
+  },
+  "devDependencies": {
+    "vite": "^6.1.0"
+  }
+}

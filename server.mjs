@@ -70,7 +70,10 @@ export function createWollokia({ agent, origin, workspace, storage }) {
       error: pending && !open ? 'OpenCode pidió una interacción que esta versión no admite.' :
         state.error || (interrupted ? 'El turno se interrumpió. Podés seguir con un nuevo mensaje.' : ''),
       busy: state.busy || Boolean(pending || activeTurn),
-      question: open ? { id: pending.id, text: question.question } : null,
+      question: open ? {
+        id: pending.id, text: question.question,
+        ...(pending.tool?.callID ? { callId: pending.tool.callID } : {}),
+      } : null,
       diffs: Object.fromEntries(diffs),
       testing,
       testResult: testResult ? {
@@ -138,6 +141,10 @@ export function createWollokia({ agent, origin, workspace, storage }) {
       readCode: operation({
         output: schema.json(),
         run: () => Effect.promise(async () => [...await workspace.snapshot()].map(([file, text]) => ({ file, text }))),
+      }),
+      readExercise: operation({
+        output: schema.nullable(schema.string()),
+        run: () => Effect.promise(() => workspace.exercise()),
       }),
     }),
   });

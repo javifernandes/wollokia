@@ -33,15 +33,29 @@ test('recovers an open question and answers it exactly once in the original sess
           pending = true;
           return new Response(null, { status: 204 });
         case '/session/ses_fixture/message': return json(prompts ? [
-          { info: { id: 'msg_user', role: 'user' }, parts: [] },
+          { info: { id: 'msg_user', role: 'user' }, parts: [
+            { id: 'part_user', type: 'text', text: 'Agregá una clase vacía.' },
+          ] },
+          { info: { id: 'msg_question', role: 'assistant', parentID: 'msg_user', finish: 'tool-calls' }, parts: [{
+            id: 'part_question',
+            type: 'tool',
+            tool: 'question',
+            callID: 'call_fixture',
+            state: {
+              status: replies ? 'completed' : 'running',
+              input: { questions: [{ question: '¿Cómo querés llamar a la clase?', options: [] }] },
+              ...(replies ? { metadata: { answers: [['PedidoSpike']] } } : {}),
+            },
+          }] },
           ...(replies ? [{ info: {
             id: 'msg_assistant', role: 'assistant', parentID: 'msg_user',
             finish: 'stop', time: { completed: 1 },
-          }, parts: [] }] : []),
+          }, parts: [{ id: 'part_assistant', type: 'text', text: 'Agregué la clase.' }] }] : []),
         ] : []);
         case '/session/status': return json(pending ? { ses_fixture: { type: 'busy' } } : {});
         case '/question': return json(pending ? [{
           id: 'que_fixture', sessionID: 'ses_fixture',
+          tool: { callID: 'call_fixture' },
           questions: [{ question: '¿Cómo querés llamar a la clase?', options: [] }],
         }] : []);
         case '/question/que_fixture/reply':
@@ -87,7 +101,8 @@ test('recovers an open question and answers it exactly once in the original sess
   assert.equal(empty.ok, true, JSON.stringify(empty));
   assert.equal((await invoke('send', { text: 'Agregá una clase vacía.' })).ok, true);
   const first = (await invoke('inspect')).value;
-  assert.deepEqual(first.question, { id: 'que_fixture', text: '¿Cómo querés llamar a la clase?' });
+  assert.deepEqual(first.question, { id: 'que_fixture', text: '¿Cómo querés llamar a la clase?', callId: 'call_fixture' });
+  assert.equal(first.messages.length, 1);
   await mount();
   assert.deepEqual((await invoke('inspect')).value.question, first.question);
   const answer = { questionId: first.question.id, text: 'PedidoSpike' };
@@ -96,6 +111,13 @@ test('recovers an open question and answers it exactly once in the original sess
   const complete = (await invoke('inspect')).value;
   assert.equal(complete.question, null);
   assert.equal(complete.busy, false);
+  assert.deepEqual(complete.messages.map(({ role, turnId, text }) => [role, turnId, text]), [
+    ['user', 'msg_user', 'Agregá una clase vacía.'],
+    ['assistant', 'msg_user', '¿Cómo querés llamar a la clase?'],
+    ['user', 'msg_user', 'PedidoSpike'],
+    ['assistant', 'msg_user', 'Agregué la clase.'],
+  ]);
+  assert.deepEqual(complete.messages.slice(1, 3).map(message => message.callId), ['call_fixture', 'call_fixture']);
   assert.equal(complete.diffs.msg_user.length, 1);
   assert.match(complete.diffs.msg_user[0].patch, /^\+class PedidoSpike/m);
   assert.doesNotMatch(complete.diffs.msg_user[0].patch, /^\+\/\/ cambio previo/m);
@@ -104,6 +126,7 @@ test('recovers an open question and answers it exactly once in the original sess
   await mount();
   assert.equal((await invoke('inspect')).value.testResult.output, 'OK');
   assert.deepEqual((await invoke('inspect')).value.diffs, complete.diffs);
+  assert.deepEqual((await invoke('inspect')).value.messages, complete.messages);
   files = new Map([['solucion.wlk', '// cambio posterior\n']]);
   assert.equal((await invoke('inspect')).value.testResult.stale, true);
   assert.deepEqual((await invoke('inspect')).value.diffs, complete.diffs);

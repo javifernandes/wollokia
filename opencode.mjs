@@ -1,3 +1,27 @@
+function conversationParts({ info, parts }) {
+  const turnId = info.parentID ?? info.id;
+  return parts.flatMap(part => {
+    if (part.type === 'text' && !part.synthetic && !part.ignored) {
+      return [{ id: part.id, role: info.role, turnId, text: part.text }];
+    }
+    if (part.type !== 'tool' || part.tool !== 'question' || part.state?.status !== 'completed') return [];
+
+    const questions = part.state.input?.questions;
+    const answers = part.state.metadata?.answers;
+    if (!Array.isArray(questions) || !Array.isArray(answers)) return [];
+    return questions.flatMap(({ question }, index) => {
+      const answer = answers[index];
+      if (typeof question !== 'string' || !Array.isArray(answer) ||
+          !answer.length || !answer.every(value => typeof value === 'string')) return [];
+      const interaction = part.callID ? { callId: part.callID } : {};
+      return [
+        { id: `${part.id}:question:${index}`, role: 'assistant', turnId, text: question, ...interaction },
+        { id: `${part.id}:answer:${index}`, role: 'user', turnId, text: answer.join('\n'), ...interaction },
+      ];
+    });
+  });
+}
+
 export function openCode({ origin, directory, authorization, model, request = fetch }) {
   const endpoint = new URL(origin);
   if (endpoint.protocol !== 'http:' || endpoint.hostname !== '127.0.0.1') {
@@ -47,9 +71,7 @@ export function openCode({ origin, directory, authorization, model, request = fe
         turnId: user?.info.id,
         finished: Boolean(assistant?.info.error || (assistant?.info.time?.completed &&
           assistant.info.finish && assistant.info.finish !== 'tool-calls')),
-        messages: messages.flatMap(({ info, parts }) =>
-          parts.filter(part => part.type === 'text' && !part.synthetic && !part.ignored)
-            .map(part => ({ id: part.id, role: info.role, turnId: info.parentID ?? info.id, text: part.text }))),
+        messages: messages.flatMap(conversationParts),
         error: messages.at(-1)?.info.error ? 'OpenCode no pudo completar el turno.' : '',
         question: questions.find(question => question.sessionID === session),
         busy: ['busy', 'retry'].includes(statuses[session]?.type),

@@ -1,6 +1,8 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstat, readdir, readFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { lstat, mkdtemp, open, readdir, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { createTwoFilesPatch } from 'diff';
@@ -30,6 +32,20 @@ export function wollokWorkspace(root, executable = process.env.WOLLOK_BIN || 'wo
 
   return {
     snapshot,
+    async exercise() {
+      let file;
+      try {
+        file = await open(path.join(root, 'enunciado.md'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+        const info = await file.stat();
+        if (!info.isFile() || info.size > 256 * 1024) throw new Error('Enunciado inválido o demasiado grande.');
+        return await file.readFile('utf8');
+      } catch (error) {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      } finally {
+        await file?.close();
+      }
+    },
     async test() {
       const revision = snapshotId(await snapshot());
       const result = await runWollok(root, executable);
@@ -61,21 +77,50 @@ export function changesBetween(before, after) {
   });
 }
 
-function runWollok(root, executable) {
-  return new Promise(resolve => {
-    execFile(executable, ['test', '--skipValidations', '-p', './'], {
-      cwd: root, encoding: 'utf8', timeout: 60_000, maxBuffer: 256 * 1024,
-    }, (error, stdout, stderr) => {
-      const errorText = error?.code === 'ENOENT' ? 'Wollok CLI no está disponible.' :
-        error?.killed ? 'Wollok CLI superó el tiempo máximo de 60 segundos.' :
-        error && typeof error.code !== 'number' ? error.message : '';
-      const output = stripVTControlCharacters([stdout, stderr, errorText].filter(Boolean).join('\n')).trim();
-      resolve({
-        status: errorText ? 'error' : error ? 'failed' :
-          /^Running 0 tests\.\.\./m.test(output) ? 'empty' : 'passed',
-        code: error ? (typeof error.code === 'number' ? error.code : null) : 0,
-        output,
-      });
+async function runWollok(root, executable) {
+  // Wollok writes its JSON log relative to cwd. Give every run a fresh report.
+  const directory = await mkdtemp(path.join(tmpdir(), 'wollokia-tests-'));
+  try {
+    const { error, stderr } = await new Promise(resolve => {
+      execFile(executable, ['test', '--skipValidations', '-p', root], {
+        cwd: directory, encoding: 'utf8', timeout: 60_000, maxBuffer: 256 * 1024,
+      }, (error, _stdout, stderr) => resolve({ error, stderr }));
     });
-  });
+    const code = error ? (typeof error.code === 'number' ? error.code : null) : 0;
+    const report = await readReport(directory);
+    if (report && (code === 0 || code === 2)) {
+      const { ok, failed, errored } = report.result;
+      return {
+        status: failed || errored ? 'failed' : ok ? 'passed' : 'empty',
+        code, counts: { passed: ok, failed, errored },
+        failures: (report.testsFailed ?? []).map(({ test, error: detail }) => ({
+          name: test,
+          detail: stripVTControlCharacters(typeof detail === 'string' ? detail :
+            detail?.message ?? JSON.stringify(detail ?? '')).trim(),
+        })),
+      };
+    }
+    const message = error?.code === 'ENOENT' ? 'Wollok CLI no está disponible.' :
+      error?.killed ? 'Wollok CLI no terminó dentro del límite de ejecución.' :
+      stripVTControlCharacters(stderr ?? '').trim() ||
+        'Wollok no produjo un reporte de tests. Revisá la configuración y el código del ejercicio.';
+    return { status: 'error', code, message };
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+async function readReport(directory) {
+  let log;
+  try {
+    log = await readFile(path.join(directory, 'log', 'wollok.log'), 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return undefined;
+    throw error;
+  }
+  for (const line of log.trimEnd().split('\n').reverse()) {
+    let event;
+    try { event = JSON.parse(line); } catch { continue; }
+    if (['ok', 'failed', 'errored'].every(key => Number.isInteger(event?.result?.[key]))) return event;
+  }
 }

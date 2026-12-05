@@ -1,15 +1,37 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import Markdown from 'react-markdown';
 import { Diff, Hunk, parseDiff } from 'react-diff-view';
 import 'react-diff-view/style/index.css';
+import { CodeView } from './code-view.jsx';
+import { Composer } from './composer.jsx';
 import './style.css';
 
-function TurnDiff({ file, patch }) {
+function MarkdownBlock({ children }) {
+  const code = React.isValidElement(children) && children.type === 'code' ? children.props : null;
+  const language = code?.className?.match(/\blanguage-([\w-]+)/)?.[1]?.toLowerCase();
+  if (typeof code?.children !== 'string' || (language && !['wollok', 'wlk', 'wtest', 'wpgm'].includes(language))) {
+    return <pre>{children}</pre>;
+  }
+  return <CodeView file="Bloque de código Wollok" text={code.children.replace(/\n$/, '')} lineNumbers={false} />;
+}
+
+const markdownComponents = { pre: MarkdownBlock };
+
+const TurnDiff = React.memo(function TurnDiff({ file, patch }) {
   const parsed = parseDiff(`diff --git a/${file} b/${file}\n${patch}`)[0];
+  const changes = parsed?.hunks.flatMap(hunk => hunk.changes) ?? [];
+  const added = changes.filter(line => line.type === 'insert').length;
+  const removed = changes.filter(line => line.type === 'delete').length;
   return (
-    <section>
-      <h3>{file}</h3>
+    <details className="diff-file">
+      <summary>
+        <span className="file-chevron" aria-hidden="true">›</span>
+        <span className="diff-path">{file}</span>
+        <span className="diff-stats" aria-label={`${added} añadidas, ${removed} eliminadas`}>
+          <span className="insertions">+{added}</span><span className="deletions">−{removed}</span>
+        </span>
+      </summary>
       {parsed?.hunks.length ? (
         <div className="patch-table">
           <Diff viewType="unified" diffType={parsed.type} hunks={parsed.hunks}>
@@ -17,6 +39,43 @@ function TurnDiff({ file, patch }) {
           </Diff>
         </div>
       ) : <pre aria-label={`Diff de ${file}`}>{patch}</pre>}
+    </details>
+  );
+});
+
+const testLabels = {
+  passed: 'Tests exitosos', failed: 'Fallaron los tests', empty: 'No se encontraron tests',
+  error: 'No se pudieron ejecutar los tests',
+};
+
+function TestResults({ result, testing }) {
+  return (
+    <section className="test-result" aria-label="Resultado de los tests" aria-live="polite">
+      <h2>Tests</h2>
+      {testing ? <p className="activity"><span aria-hidden="true" /> Ejecutando Wollok CLI…</p> :
+        !result ? <p className="muted">Todavía no corriste los tests.</p> : <>
+        <p className={`test-status ${result.status}`}>
+          {testLabels[result.status]}
+        </p>
+        {result.counts && (
+          <dl className="test-counts">
+            <div><dt>Pasaron</dt><dd>{result.counts.passed}</dd></div>
+            <div><dt>Fallaron</dt><dd>{result.counts.failed}</dd></div>
+            <div><dt>Con error</dt><dd>{result.counts.errored}</dd></div>
+          </dl>
+        )}
+        {result.stale && <p className="muted">El código cambió desde la última corrida.</p>}
+        {result.message && <p className="test-error">{result.message}</p>}
+        {result.failures?.length > 0 && (
+          <ul className="test-failures">
+            {result.failures.map(({ name, detail }, index) => (
+              <li key={`${name}-${index}`}>
+                <details><summary>{name}</summary><pre>{detail}</pre></details>
+              </li>
+            ))}
+          </ul>
+        )}
+      </>}
     </section>
   );
 }
@@ -40,15 +99,21 @@ function App() {
   const [state, setState] = useState(null);
   const [text, setText] = useState('');
   const [answer, setAnswer] = useState('');
+  const [recentAnswers, setRecentAnswers] = useState([]);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState('');
   const [offline, setOffline] = useState(false);
   const [runningTests, setRunningTests] = useState(false);
-  const [showCode, setShowCode] = useState(false);
+  const [showCode, setShowCode] = useState(true);
+  const [pane, setPane] = useState('code');
   const [files, setFiles] = useState([]);
   const [selected, setSelected] = useState('');
   const [codeError, setCodeError] = useState(false);
+  const [exercise, setExercise] = useState(undefined);
+  const [exerciseError, setExerciseError] = useState(false);
   const generation = useRef(0);
+  const history = useRef(null);
+  const followLatest = useRef(true);
 
   useEffect(() => {
     let active = true;
@@ -64,7 +129,7 @@ function App() {
       } catch {
         if (active && observed === generation.current) setOffline(true);
       } finally {
-        if (showCode && active) {
+        if (showCode && pane === 'code' && active) {
           try {
             const nextFiles = await invoke('readCode', {});
             if (active) {
@@ -80,7 +145,19 @@ function App() {
     }
     refresh();
     return () => { active = false; clearTimeout(timer); };
-  }, [showCode]);
+  }, [showCode, pane]);
+
+  useEffect(() => {
+    if (!showCode || pane !== 'exercise') return;
+    let active = true;
+    setExerciseError(false);
+    invoke('readExercise', {}).then(content => {
+      if (active) setExercise(content);
+    }).catch(() => {
+      if (active) setExerciseError(true);
+    });
+    return () => { active = false; };
+  }, [showCode, pane]);
 
   async function submit(event, operation, input, clear) {
     event.preventDefault();
@@ -88,8 +165,14 @@ function App() {
     generation.current++;
     setWorking(true);
     setError('');
+    const text = input.text.trim();
+    const question = operation === 'answer' ? state?.question : undefined;
+    const precedingMessage = state?.messages.at(-1);
     try {
-      await invoke(operation, { ...input, text: input.text.trim() });
+      await invoke(operation, { ...input, text });
+      if (question && precedingMessage) {
+        setRecentAnswers(current => [...current, { question, answer: text, after: precedingMessage.id }]);
+      }
       setState(current => ({ ...current, busy: true, question: null }));
       clear('');
     } catch (failure) {
@@ -115,27 +198,49 @@ function App() {
     }
   }
 
-  const messages = state?.messages ?? [];
+  const recorded = state?.messages ?? [];
+  const recordedCalls = new Set(recorded.map(message => message.callId).filter(Boolean));
+  const pendingQuestion = state?.question && !recordedCalls.has(state.question.callId) &&
+    !recentAnswers.some(({ question }) => question.id === state.question.id) ? state.question : null;
+  const messages = recorded.flatMap(message => [
+    message,
+    ...recentAnswers.flatMap(({ question, answer, after }) => {
+      if (after !== message.id || recordedCalls.has(question.callId)) return [];
+      return [
+        { id: `${question.id}:question`, role: 'assistant', turnId: message.turnId, text: question.text },
+        { id: `${question.id}:answer`, role: 'user', turnId: message.turnId, text: answer },
+      ];
+    }),
+  ]);
   const testing = runningTests || state?.testing;
   const result = state?.testResult;
+  const status = testing ? 'running' : result?.stale ? 'stale' : result?.status ?? 'idle';
+  const statusLabel = ({
+    running: 'Corriendo tests…', stale: 'Resultado desactualizado', idle: 'Tests sin correr',
+  })[status] ?? testLabels[status];
   const current = files.find(file => file.file === selected) ?? files[0];
+  useLayoutEffect(() => {
+    if (followLatest.current && history.current) history.current.scrollTop = history.current.scrollHeight;
+  }, [messages.length, messages.at(-1)?.text, state?.question?.id, state?.busy, Object.keys(state?.diffs ?? {}).length]);
 
   return (
     <main className={showCode ? 'with-code' : undefined}>
       <header className="masthead">
         <div className="identity">
           <img className="brand" src="/wollok.png" alt="" width="40" height="40" />
-          <div><h1>WollokIA</h1><p className="muted">Práctica local de diseño con Wollok</p></div>
+          <div><h1>Wollok.ia</h1><p className="muted">Práctica de diseño con Wollok</p></div>
         </div>
         <div className="actions">
-          <button className="secondary" aria-pressed={showCode} onClick={() => setShowCode(value => !value)}>Código</button>
-          <button className="secondary" onClick={runTests} disabled={working || offline || !state || state.busy || testing}>
-            {testing ? 'Corriendo tests…' : 'Correr tests'}
-          </button>
+          <button className="secondary" aria-expanded={showCode} aria-controls="code-pane"
+            onClick={() => setShowCode(value => !value)}>{showCode ? 'Ocultar panel ›' : '‹ Mostrar panel'}</button>
         </div>
       </header>
       <div className="workspace-layout">
       <div className="conversation-pane">
+      <div className="chat-history" ref={history} onScroll={event => {
+        const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
+        followLatest.current = scrollHeight - scrollTop - clientHeight < 80;
+      }}>
       {offline && <p role="alert">No se pudo conectar con el backend local. Reintentando…</p>}
       <section aria-label="Conversación">
         {messages.map((message, index) => {
@@ -143,58 +248,71 @@ function App() {
           return (
             <React.Fragment key={message.id}>
               <article className={message.role === 'user' ? 'student' : 'assistant'}>
-                <strong>{message.role === 'user' ? 'Vos' : 'Asistente'}</strong>
                 {message.role === 'user' ? <p>{message.text}</p> :
-                  <Markdown skipHtml disallowedElements={['img']}>{message.text}</Markdown>}
+                  <Markdown skipHtml disallowedElements={['img']} components={markdownComponents}>{message.text}</Markdown>}
               </article>
               {changes && changes.length > 0 && (
-                <details className="diff" open>
-                  <summary>Cambios del turno · {changes.length} {changes.length === 1 ? 'archivo' : 'archivos'}</summary>
+                <section className="turn-changes" aria-label="Cambios del turno">
+                  <div className="changes-label">Cambios del turno · {changes.length} {changes.length === 1 ? 'archivo' : 'archivos'}</div>
                   {changes.map(change => <TurnDiff key={change.file} {...change} />)}
-                </details>
+                </section>
               )}
             </React.Fragment>
           );
         })}
+        {pendingQuestion && (
+          <article className="assistant pending-question" id="pending-question" role="status">
+            <Markdown skipHtml disallowedElements={['img']} components={markdownComponents}>{pendingQuestion.text}</Markdown>
+          </article>
+        )}
       </section>
-      {(testing || (state?.busy && !state.question && !state.error)) &&
+      {state?.busy && !pendingQuestion && !state.error &&
         <p role="status" className="activity"><span aria-hidden="true" />
-          {testing ? 'Ejecutando Wollok CLI…' : 'El asistente está trabajando…'}
+          El asistente está trabajando…
         </p>}
       {(error || state?.error) && <p role="alert">{error || state.error}</p>}
-      {state?.question ? (
-        <form onSubmit={event => submit(event, 'answer', { questionId: state.question.id, text: answer }, setAnswer)}>
-          <label htmlFor="answer">{state.question.text}</label>
-          <input id="answer" value={answer} onChange={event => setAnswer(event.target.value)} maxLength={500} required />
-          <button disabled={working || offline || !answer.trim()}>Responder</button>
-        </form>
-      ) : (
-        <form onSubmit={event => submit(event, 'send', { text }, setText)}>
-          <label htmlFor="message">Mensaje</label>
-          <textarea id="message" rows={3} value={text} onChange={event => setText(event.target.value)} maxLength={8000} required />
-          <button disabled={working || offline || !state || state.busy || testing || !text.trim()}>Enviar</button>
-        </form>
-      )}
-      {result && (
-        <section className="test-result" aria-label="Resultado de los tests">
-          <h2>{({ passed: 'Tests exitosos', failed: 'Fallaron los tests', empty: 'No se encontraron tests', error: 'No se pudieron ejecutar los tests' })[result.status]}</h2>
-          {result.stale && <p className="muted">El código cambió. Volvé a correr los tests para verificarlo.</p>}
-          {result.code !== null && <p className="muted">Código de salida: {result.code}</p>}
-          {result.output && <pre>{result.output}</pre>}
-        </section>
-      )}
+      </div>
+      <Composer key={pendingQuestion?.id ?? 'message'} replying={Boolean(pendingQuestion)}
+        value={pendingQuestion ? answer : text} onChange={pendingQuestion ? setAnswer : setText}
+        disabled={working || offline || (!pendingQuestion && (!state || state.busy || testing))}
+        onSubmit={event => pendingQuestion
+          ? submit(event, 'answer', { questionId: pendingQuestion.id, text: answer }, setAnswer)
+          : submit(event, 'send', { text }, setText)} />
       </div>
       {showCode && (
-        <aside className="code-pane" aria-label="Código actual">
-          <label htmlFor="code-file">Código actual</label>
-          {codeError && <p role="alert">No se pudo leer el código actual.</p>}
-          {current && <>
-            <select id="code-file" value={current.file} onChange={event => setSelected(event.target.value)}>
-              {files.map(({ file }) => <option key={file}>{file}</option>)}
-            </select>
-            <pre><code>{current.text}</code></pre>
+        <div className="exercise-workbench">
+        <aside className="code-pane" id="code-pane" aria-label="Panel del ejercicio">
+          <nav className="pane-tabs" aria-label="Vistas del ejercicio">
+            {[['exercise', 'Enunciado'], ['code', 'Código'], ['tests', 'Tests']].map(([id, label]) => (
+              <button key={id} aria-pressed={pane === id} onClick={() => setPane(id)}>{label}</button>
+            ))}
+          </nav>
+          {pane === 'exercise' && <section className="exercise">
+            {exerciseError ? <p role="alert">No se pudo leer el enunciado.</p> :
+              exercise === undefined ? <p className="muted">Cargando enunciado…</p> :
+                !exercise?.trim() ? <p className="muted">Este repo no tiene un enunciado.</p> :
+                  <Markdown skipHtml disallowedElements={['img']} components={markdownComponents}>{exercise}</Markdown>}
+          </section>}
+          {pane === 'code' && codeError && <p role="alert">No se pudo leer el código actual.</p>}
+          {pane === 'code' && current && <>
+            <nav className="files" aria-label="Archivos del ejercicio">
+              {files.map(({ file }) => <button key={file} aria-pressed={file === current.file}
+                onClick={() => setSelected(file)}>{file}</button>)}
+            </nav>
+            <CodeView file={current.file} text={current.text} />
           </>}
+          {pane === 'tests' && <TestResults result={result} testing={testing} />}
         </aside>
+      <footer className="workbench-status">
+        <button className="test-indicator" onClick={() => setPane('tests')}>
+          <span aria-hidden="true" className={`status-light ${status}`} />
+          <span role="status">{statusLabel}</span>
+        </button>
+        <button className="run-tests" onClick={runTests} disabled={working || offline || !state || state.busy || testing}>
+          Correr tests
+        </button>
+      </footer>
+        </div>
       )}
       </div>
     </main>

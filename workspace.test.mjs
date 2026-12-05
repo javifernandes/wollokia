@@ -19,6 +19,9 @@ test('keeps the turn diff after committing and runs real Wollok tests', async t 
 
   await put('solucion.wlk', 'class Original {}\n// Cambio previo\n');
   const workspace = wollokWorkspace(root);
+  assert.equal(await workspace.exercise(), null);
+  await put('enunciado.md', '# Corralón\n');
+  assert.equal(await workspace.exercise(), '# Corralón\n');
   const before = await workspace.snapshot();
   await put('solucion.wlk', 'class Original {}\n// Cambio previo\nclass DelTurno {}\n');
   await put('solucion.wtest', 'test "suma" { assert.equals(2, 1 + 1) }\n');
@@ -31,16 +34,18 @@ test('keeps the turn diff after committing and runs real Wollok tests', async t 
   assert.doesNotMatch(changes[0].patch, /^\+\/\/ Cambio previo/m);
   assert.match(changes[1].patch, /^--- \/dev\/null/m);
   const passed = await workspace.test();
-  assert.equal(passed.status, 'passed', passed.output);
-  assert.match(passed.output, /1 passed/);
+  assert.equal(passed.status, 'passed', passed.message);
+  assert.deepEqual(passed.counts, { passed: 1, failed: 0, errored: 0 });
 
   await put('solucion.wtest', 'test "suma" { assert.equals(3, 1 + 1) }\n');
   const failed = await workspace.test();
-  assert.equal(failed.status, 'failed', failed.output);
+  assert.equal(failed.status, 'failed', failed.message);
   assert.equal(failed.code, 2);
-  assert.match(failed.output, /1 failed/);
+  assert.deepEqual(failed.counts, { passed: 0, failed: 1, errored: 0 });
+  assert.match(failed.failures[0].name, /suma/);
 
   await put('solucion.wtest', '');
   const empty = await workspace.test();
-  assert.equal(empty.status, 'empty', empty.output);
+  assert.equal(empty.status, 'empty', empty.message);
+  assert.deepEqual(empty.counts, { passed: 0, failed: 0, errored: 0 });
 });

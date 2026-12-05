@@ -11,13 +11,17 @@
   "dependencies": {
     "@ontahi/core": "link:../ontahi/packages/core",
     "@ontahi/runtime-express": "link:../ontahi/packages/runtime-express",
+    "@shikijs/themes": "4.6.0",
     "diff": "^9.0.0",
     "effect": "3.21.0",
     "express": "^4.22.2",
+    "lucide-react": "^1.88.0",
     "react": "^18.3.0",
     "react-diff-view": "^3.3.3",
     "react-dom": "^18.3.0",
     "react-markdown": "^10.1.0",
+    "shiki": "^4.6.0",
+    "shiki-lang-wollok": "link:../shiki-lang-wollok",
     "wollok-ts-cli": "^1.1.1"
   },
   "devDependencies": {

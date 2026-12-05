@@ -1,4 +1,4 @@
-# WollokIA local
+# Wollok.ia
 
 React sirve la conversación desde Express. El navegador invoca las Operations
 `Conversation.send`, `Conversation.inspect` y `Conversation.answer` por el runtime
@@ -40,14 +40,16 @@ proyecto.
 
 Cada turno compara el contenido de `.wlk`, `.wtest` y `.wpgm` antes del
 mensaje y después de que termina OpenCode. El resultado incluye archivos
-nuevos y borrados aunque OpenCode haya hecho un commit. **Código** abre un
-panel de lectura con los archivos actuales del ejercicio.
+nuevos y borrados aunque OpenCode haya hecho un commit. El panel de código
+muestra los archivos actuales con Shiki y la gramática TextMate de Wollok.
+Se puede ocultar para dar más espacio a la conversación.
 
 **Correr tests** invoca la Operation `Conversation.runTests`. Ejecuta
-`wollok test --skipValidations -p ./` en el repo, igual que el workflow del
-ejercicio. Podés elegir otro ejecutable local con `WOLLOK_BIN`. El resultado
-queda asociado al contenido de los archivos y se marca como desactualizado
-si cambia.
+`wollok test --skipValidations` sobre el repo y lee el reporte JSON de la CLI
+desde un directorio temporal por corrida. El panel muestra totales y detalles
+de los casos fallidos. Podés elegir otro ejecutable local con `WOLLOK_BIN`.
+El resultado queda asociado al contenido de los archivos y se marca como
+desactualizado si cambia.
 
 `pnpm test` prueba el runtime HTTP real con un OpenCode simulado. El POC
 proyecta la espera desde el estado de OpenCode con una pregunta de la app.

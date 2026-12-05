@@ -166,3 +166,4 @@ a { color: var(--accent); }
   .file-chevron { transition: none; }
 }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; clip-path: inset(50%); overflow: hidden; white-space: nowrap; }
+.ontahi-devtools > button[aria-label="Open Ontahí Devtools"] { bottom: 3rem !important; }

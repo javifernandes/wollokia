@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@ontahi/core": "1.0.0-alpha.22",
+    "@ontahi/devtools": "1.0.0-alpha.22",
     "@ontahi/runtime-express": "1.0.0-alpha.22",
     "@shikijs/themes": "4.6.0",
     "diff": "^9.0.0",

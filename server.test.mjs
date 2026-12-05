@@ -6,6 +6,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { openCode } from './opencode.mjs';
+import { appAgentHeading } from './agent-config.mjs';
 import { createWollokia } from './server.mjs';
 import { snapshotId } from './workspace.mjs';
 import { localState } from './local-state.mjs';
@@ -23,7 +24,7 @@ test('recovers an open question and answers it exactly once in the original sess
       const json = value => Response.json(value);
       assert.equal(url.searchParams.get('directory'), '/tmp/fake-wollokia');
       switch (url.pathname) {
-        case '/agent': return json([{ name: 'estudiante', permission: [
+        case '/agent': return json([{ name: 'estudiante', prompt: appAgentHeading, permission: [
           { permission: 'question', pattern: '*', action: 'allow' },
         ] }]);
         case '/session': return json({ id: 'ses_fixture' });
@@ -79,11 +80,13 @@ test('recovers an open question and answers it exactly once in the original sess
   };
   const directory = await mkdtemp(path.join(tmpdir(), 'wollokia-persistence-test-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  const mount = async () => {
+  const mount = async (devtools = false) => {
     server.removeAllListeners('request');
-    server.on('request', createWollokia({ agent, origin, workspace, storage: await localState(directory) }));
+    server.on('request', createWollokia({ agent, origin, workspace, storage: await localState(directory), devtools }));
   };
   await mount();
+  const config = () => fetch(`${origin}/wollokia-config`).then(response => response.json());
+  assert.deepEqual(await config(), { devtools: false });
   async function invoke(name, input = {}) {
     const response = await fetch(`${origin}/runtime`, {
       method: 'POST',
@@ -103,7 +106,8 @@ test('recovers an open question and answers it exactly once in the original sess
   const first = (await invoke('inspect')).value;
   assert.deepEqual(first.question, { id: 'que_fixture', text: '¿Cómo querés llamar a la clase?', callId: 'call_fixture' });
   assert.equal(first.messages.length, 1);
-  await mount();
+  await mount(true);
+  assert.deepEqual(await config(), { devtools: true });
   assert.deepEqual((await invoke('inspect')).value.question, first.question);
   const answer = { questionId: first.question.id, text: 'PedidoSpike' };
   assert.equal((await invoke('answer', answer)).ok, true);

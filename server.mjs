@@ -11,7 +11,7 @@ import { openCode } from './opencode.mjs';
 import { localState } from './local-state.mjs';
 import { changesBetween, snapshotId, wollokWorkspace } from './workspace.mjs';
 
-export function createWollokia({ agent, origin, workspace, storage }) {
+export function createWollokia({ agent, origin, workspace, storage, devtools = false }) {
   const saved = storage?.data ?? {};
   let session = saved.session;
   let mutating = false;
@@ -161,6 +161,8 @@ export function createWollokia({ agent, origin, workspace, storage }) {
     }
     next();
   });
+  app.get('/wollokia-config', (_request, response) =>
+    response.set('Cache-Control', 'no-store').json({ devtools }));
   app.use(ontahiExpress(application, {
     legacyRuntimeEndpoints: false,
     runtimeProtocol: { receiver, context: () => ({ principal: null }) },
@@ -185,7 +187,10 @@ async function main() {
   });
   await agent.check();
   const storage = process.env.WOLLOKIA_STATE_DIR ? await localState(process.env.WOLLOKIA_STATE_DIR) : undefined;
-  createWollokia({ agent, origin, workspace: wollokWorkspace(directory), storage })
+  createWollokia({
+    agent, origin, workspace: wollokWorkspace(directory), storage,
+    devtools: process.env.WOLLOKIA_DEVTOOLS === '1',
+  })
     .listen(port, '127.0.0.1', () => console.log(origin));
 }
 

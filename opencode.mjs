@@ -1,3 +1,5 @@
+import { appAgentHeading } from './agent-config.mjs';
+
 function conversationParts({ info, parts }) {
   const turnId = info.parentID ?? info.id;
   return parts.flatMap(part => {
@@ -50,8 +52,8 @@ export function openCode({ origin, directory, authorization, model, request = fe
       const agents = await call('/agent');
       const agent = agents.find(candidate => candidate.name === 'estudiante');
       const rule = agent?.permission?.filter(rule => rule.permission === 'question' && rule.pattern === '*').at(-1);
-      if (rule?.action !== 'allow') {
-        throw new Error('El agente estudiante necesita habilitar question. Revisá el adapter del proyecto.');
+      if (!agent?.prompt?.startsWith(appAgentHeading) || rule?.action !== 'allow') {
+        throw new Error('OpenCode no cargó el agente de Wollok.ia. Iniciá la app con pnpm local.');
       }
     },
     create: () => call('/session', { title: 'WollokIA local' }),

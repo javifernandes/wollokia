@@ -1,14 +1,24 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# != 1 ]]; then
-  echo 'Uso: pnpm local /ruta/al/clon-descartable' >&2
+usage() {
+  echo 'Uso: pnpm local [--devtools] /ruta/al/clon-descartable' >&2
   exit 1
-fi
+}
+
+repo=''
+export WOLLOKIA_DEVTOOLS=0
+for arg in "$@"; do
+  case "$arg" in
+    --devtools) WOLLOKIA_DEVTOOLS=1 ;;
+    -*) usage ;;
+    *) [[ -z "$repo" ]] || usage; repo="$arg" ;;
+  esac
+done
+[[ -n "$repo" ]] || usage
 
 project_dir="$(cd "$(dirname "$0")" && pwd -P)"
-export WOLLOKIA_REPO="$(cd "$1" && pwd -P)"
-export OPENCODE_ENABLE_QUESTION_TOOL=1
+export WOLLOKIA_REPO="$(cd "$repo" && pwd -P)"
 export OPENCODE_SERVER_USERNAME=opencode
 export OPENCODE_SERVER_PASSWORD="$(node -p "require('node:crypto').randomBytes(24).toString('hex')")"
 opencode_port="${WOLLOKIA_OPENCODE_PORT:-49172}"

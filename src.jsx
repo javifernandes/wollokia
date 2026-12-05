@@ -100,22 +100,29 @@ function TestResults({ result, testing }) {
   );
 }
 
-async function invoke(operation, input) {
+async function requestRuntime(envelope) {
   const response = await fetch('/runtime', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      protocol: 'ontahi.runtime', version: 1, kind: 'request', id: crypto.randomUUID(), family: 'operation',
-      body: { version: 1, kind: 'invoke', operationId: `Conversation.${operation}`, input },
-    }),
+    body: JSON.stringify(envelope),
   });
-  const envelope = await response.json();
-  const result = envelope.body?.result;
-  if (!response.ok || !result?.ok) throw new Error('No se pudo completar la solicitud.');
-  return result.value;
+  if (!response.ok) throw new Error('No se pudo completar la solicitud.');
+  return response.json();
 }
 
-function App() {
+function createInvoker(request) {
+  return async (operation, input) => {
+    const envelope = await request({
+      protocol: 'ontahi.runtime', version: 1, kind: 'request', id: crypto.randomUUID(), family: 'operation',
+      body: { version: 1, kind: 'invoke', operationId: `Conversation.${operation}`, input },
+    });
+    const result = envelope.body?.result;
+    if (!result?.ok) throw new Error('No se pudo completar la solicitud.');
+    return result.value;
+  };
+}
+
+function App({ invoke }) {
   const [state, setState] = useState(null);
   const [text, setText] = useState('');
   const [answer, setAnswer] = useState('');
@@ -165,7 +172,7 @@ function App() {
     }
     refresh();
     return () => { active = false; clearTimeout(timer); };
-  }, [showCode, pane]);
+  }, [invoke, showCode, pane]);
 
   useEffect(() => {
     if (!showCode || pane !== 'exercise') return;
@@ -177,7 +184,7 @@ function App() {
       if (active) setExerciseError(true);
     });
     return () => { active = false; };
-  }, [showCode, pane]);
+  }, [invoke, showCode, pane]);
 
   async function submit(event, operation, input, clear) {
     event.preventDefault();
@@ -339,4 +346,16 @@ function App() {
   );
 }
 
-createRoot(document.getElementById('root')).render(<App />);
+async function start() {
+  const config = await fetch('/wollokia-config')
+    .then(response => response.ok ? response.json() : null).catch(() => null);
+  const devtools = config?.devtools === true
+    ? await import('./devtools.jsx').then(module => module.createDevtools(requestRuntime)).catch(error => {
+      console.error('No se pudo cargar Ontahí Devtools.', error);
+      return null;
+    }) : null;
+  const invoke = createInvoker(devtools?.request ?? requestRuntime);
+  createRoot(document.getElementById('root')).render(<><App invoke={invoke} />{devtools?.panel}</>);
+}
+
+void start();

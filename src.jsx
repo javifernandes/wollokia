@@ -1,10 +1,12 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import Markdown from 'react-markdown';
+import { CircleAlert, CircleCheck, CircleX } from 'lucide-react';
 import { Diff, Hunk, parseDiff } from 'react-diff-view';
 import 'react-diff-view/style/index.css';
 import { CodeView } from './code-view.jsx';
 import { Composer } from './composer.jsx';
+import { testDiagnostic } from './wollok-diagnostics.mjs';
 import './style.css';
 
 function MarkdownBlock({ children }) {
@@ -59,20 +61,38 @@ function TestResults({ result, testing }) {
         </p>
         {result.counts && (
           <dl className="test-counts">
-            <div><dt>Pasaron</dt><dd>{result.counts.passed}</dd></div>
-            <div><dt>Fallaron</dt><dd>{result.counts.failed}</dd></div>
-            <div><dt>Con error</dt><dd>{result.counts.errored}</dd></div>
+            {[
+              [CircleCheck, 'passed', 'Pasaron'],
+              [CircleX, 'failed', 'Fallaron'],
+              [CircleAlert, 'errored', 'Con error'],
+            ].map(([Icon, key, label]) => (
+              <div key={key} className={result.counts[key] ? key : undefined}>
+                <Icon size={15} aria-hidden="true" />
+                <dd>{result.counts[key]}</dd><dt>{label}</dt>
+              </div>
+            ))}
           </dl>
         )}
         {result.stale && <p className="muted">El código cambió desde la última corrida.</p>}
         {result.message && <p className="test-error">{result.message}</p>}
         {result.failures?.length > 0 && (
           <ul className="test-failures">
-            {result.failures.map(({ name, detail }, index) => (
-              <li key={`${name}-${index}`}>
-                <details><summary>{name}</summary><pre>{detail}</pre></details>
-              </li>
-            ))}
+            {result.failures.map(({ name, detail }, index) => {
+              const diagnostic = testDiagnostic(name, detail);
+              return (
+                <li key={`${name}-${index}`}>
+                  <CircleX className="test-case-icon" size={17} aria-label="Test fallido" />
+                  <div>
+                    <h3>{diagnostic.name}</h3>
+                    <p>{diagnostic.message}</p>
+                    {diagnostic.location && <code className="test-location">{diagnostic.location}</code>}
+                    {diagnostic.trace.length > 0 && (
+                      <details className="test-trace"><summary>Ver traza</summary><pre>{diagnostic.trace.join('\n')}</pre></details>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
           </ul>
         )}
       </>}

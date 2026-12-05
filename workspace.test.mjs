@@ -5,6 +5,21 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { changesBetween, wollokWorkspace } from './workspace.mjs';
+import { testDiagnostic } from './wollok-diagnostics.mjs';
+
+test('presents a saved Wollok diagnostic as a test name, readable cause and source location', () => {
+  const diagnostic = testDiagnostic('testSolucion."Puede entregar"', JSON.stringify([
+    'wollok.lang.EvaluationError: Error: Materiales is an abstract class, you cannot generate instances',
+    '  at testSolucion."Puede entregar" [testSolucion.wtest:4]',
+  ]));
+  assert.deepEqual(diagnostic, {
+    name: 'Puede entregar',
+    message: 'No se puede crear una instancia de Materiales porque es una clase abstracta.',
+    location: 'testSolucion.wtest:4',
+    trace: [],
+  });
+  assert.equal(testDiagnostic('suma', 'AssertionError: Valores distintos').message, 'Valores distintos');
+});
 
 test('keeps the turn diff after committing and runs real Wollok tests', async t => {
   const root = await mkdtemp(path.join(tmpdir(), 'wollokia-workspace-test-'));
@@ -43,6 +58,7 @@ test('keeps the turn diff after committing and runs real Wollok tests', async t 
   assert.equal(failed.code, 2);
   assert.deepEqual(failed.counts, { passed: 0, failed: 1, errored: 0 });
   assert.match(failed.failures[0].name, /suma/);
+  assert.equal(testDiagnostic(failed.failures[0].name, failed.failures[0].detail).name, 'suma');
 
   await put('solucion.wtest', '');
   const empty = await workspace.test();

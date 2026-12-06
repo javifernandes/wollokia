@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -11,10 +12,15 @@ import { createWollokia } from './server.mjs';
 import { snapshotId } from './workspace.mjs';
 import { localState } from './local-state.mjs';
 
-test('recovers an open question and answers it exactly once in the original session', async t => {
+test('observes partial output, answers an open question in the same run, and persists history', async t => {
   let pending = false;
   let prompts = 0;
   let replies = 0;
+  let runs = 0;
+  let events;
+  const emit = (type, properties) => events.enqueue(new TextEncoder().encode(
+    `data: ${JSON.stringify({ type, properties: { sessionID: 'ses_fixture', ...properties } })}\n\n`,
+  ));
   let files = new Map([['solucion.wlk', '// cambio previo\n']]);
   const agent = openCode({
     origin: 'http://127.0.0.1:49172',
@@ -28,10 +34,17 @@ test('recovers an open question and answers it exactly once in the original sess
           { permission: 'question', pattern: '*', action: 'allow' },
         ] }]);
         case '/session': return json({ id: 'ses_fixture' });
+        case '/event':
+          return new Response(new ReadableStream({ start(controller) {
+            events = controller;
+            options.signal.addEventListener('abort', () => controller.close(), { once: true });
+          } }), { headers: { 'content-type': 'text/event-stream' } });
         case '/session/ses_fixture/prompt_async':
           assert.equal(JSON.parse(options.body).agent, 'estudiante');
           prompts++;
           pending = true;
+          emit('message.part.updated', { part: { id: 'part_preview', type: 'text', text: '' } });
+          emit('message.part.delta', { partID: 'part_preview', field: 'text', delta: 'Voy a' });
           return new Response(null, { status: 204 });
         case '/session/ses_fixture/message': return json(prompts ? [
           { info: { id: 'msg_user', role: 'user' }, parts: [
@@ -76,42 +89,69 @@ test('recovers an open question and answers it exactly once in the original sess
   const origin = `http://127.0.0.1:${server.address().port}`;
   const workspace = {
     snapshot: async () => files,
-    test: async () => ({ status: 'passed', code: 0, output: 'OK', revision: snapshotId(files) }),
+    test: async () => {
+      runs++;
+      return { status: 'passed', code: 0, output: 'OK', revision: snapshotId(files) };
+    },
   };
   const directory = await mkdtemp(path.join(tmpdir(), 'wollokia-persistence-test-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const mount = async (devtools = false) => {
     server.removeAllListeners('request');
-    server.on('request', createWollokia({ agent, origin, workspace, storage: await localState(directory), devtools }));
+    const app = createWollokia({ agent, origin, workspace, storage: await localState(directory), devtools });
+    server.on('request', app);
+    return app;
   };
   await mount();
   const config = () => fetch(`${origin}/wollokia-config`).then(response => response.json());
   assert.deepEqual(await config(), { devtools: false });
-  async function invoke(name, input = {}) {
+  async function request(family, body) {
     const response = await fetch(`${origin}/runtime`, {
       method: 'POST',
       headers: { origin, 'content-type': 'application/json' },
       body: JSON.stringify({
-        protocol: 'ontahi.runtime', version: 1, kind: 'request', id: crypto.randomUUID(), family: 'operation',
-        body: { version: 1, kind: 'invoke', operationId: `Conversation.${name}`, input },
+        protocol: 'ontahi.runtime', version: 1, kind: 'request', id: crypto.randomUUID(), family,
+        body: { version: 1, ...body },
       }),
     });
-    const envelope = await response.json();
+    return response.json();
+  }
+  async function invoke(name, input = {}) {
+    const envelope = await request('operation', { kind: 'invoke', operationId: `Conversation.${name}`, input });
     assert.ok(envelope.body?.result, JSON.stringify(envelope));
     return envelope.body.result;
   }
+  async function until(read, matches) {
+    let value;
+    for (let attempt = 0; attempt < 100; attempt++) {
+      value = await read();
+      if (matches(value)) return value;
+      await delay(30);
+    }
+    assert.fail(`No se observó el estado esperado: ${JSON.stringify(value)}`);
+  }
   const empty = await invoke('inspect');
   assert.equal(empty.ok, true, JSON.stringify(empty));
-  assert.equal((await invoke('send', { text: 'Agregá una clase vacía.' })).ok, true);
-  const first = (await invoke('inspect')).value;
+  const accepted = await invoke('send', { text: 'Agregá una clase vacía.' });
+  assert.equal(accepted.ok, true, JSON.stringify(accepted));
+  const { taskId, runId } = accepted.value;
+  const run = { taskId, runId };
+  const inspectRun = async () => (await request('durable.operation', { kind: 'inspect', run })).body?.snapshot;
+  const first = await until(async () => (await invoke('inspect')).value, value => value.question);
+  assert.deepEqual(first.run, run);
   assert.deepEqual(first.question, { id: 'que_fixture', text: '¿Cómo querés llamar a la clase?', callId: 'call_fixture' });
   assert.equal(first.messages.length, 1);
-  await mount(true);
-  assert.deepEqual(await config(), { devtools: true });
-  assert.deepEqual((await invoke('inspect')).value.question, first.question);
+  const partial = await until(inspectRun, snapshot => snapshot?.progress?.message &&
+    JSON.parse(snapshot.progress.message).some(message => message.text === 'Voy a'));
+  assert.equal(partial.progress.phase, 'question');
+  emit('message.part.delta', { partID: 'part_preview', field: 'text', delta: ' agregarla.' });
+  const expanded = await until(inspectRun, snapshot => snapshot?.progress?.message &&
+    JSON.parse(snapshot.progress.message).some(message => message.text === 'Voy a agregarla.'));
+  assert.equal(expanded.status, 'running');
   const answer = { questionId: first.question.id, text: 'PedidoSpike' };
   assert.equal((await invoke('answer', answer)).ok, true);
   assert.equal((await invoke('answer', answer)).ok, false);
+  await until(inspectRun, snapshot => snapshot?.status === 'completed');
   const complete = (await invoke('inspect')).value;
   assert.equal(complete.question, null);
   assert.equal(complete.busy, false);
@@ -125,9 +165,13 @@ test('recovers an open question and answers it exactly once in the original sess
   assert.equal(complete.diffs.msg_user.length, 1);
   assert.match(complete.diffs.msg_user[0].patch, /^\+class PedidoSpike/m);
   assert.doesNotMatch(complete.diffs.msg_user[0].patch, /^\+\/\/ cambio previo/m);
+  await until(async () => (await invoke('inspect')).value, value => value.testResult && !value.testing);
+  assert.equal(runs, 1);
   assert.equal((await invoke('runTests')).ok, true);
+  assert.equal(runs, 2);
   assert.equal((await invoke('inspect')).value.testResult.stale, false);
-  await mount();
+  await mount(true);
+  assert.deepEqual(await config(), { devtools: true });
   assert.equal((await invoke('inspect')).value.testResult.output, 'OK');
   assert.deepEqual((await invoke('inspect')).value.diffs, complete.diffs);
   assert.deepEqual((await invoke('inspect')).value.messages, complete.messages);

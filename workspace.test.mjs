@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { changesBetween, wollokWorkspace } from './workspace.mjs';
+import { accumulateTestResult, changesBetween, wollokWorkspace } from './workspace.mjs';
 import { testDiagnostic } from './wollok-diagnostics.mjs';
 
 test('presents a saved Wollok diagnostic as a test name, readable cause and source location', () => {
@@ -51,6 +51,20 @@ test('keeps the turn diff after committing and runs real Wollok tests', async t 
   const passed = await workspace.test();
   assert.equal(passed.status, 'passed', passed.message);
   assert.deepEqual(passed.counts, { passed: 1, failed: 0, errored: 0 });
+  assert.equal(passed.cases[0].status, 'passed');
+
+  await put('solucion.wtest', 'describe "entregas" {\n test "suma" { assert.equals(2, 1 + 1) }\n test "otro" { assert.that(false) }\n }\nobject fixture {}\n');
+  const tests = await workspace.listTests();
+  assert.deepEqual(tests.map(({ group, name, line }) => [group, name, line]),
+    [['entregas', 'suma', 2], ['entregas', 'otro', 3]]);
+  const individual = await workspace.test(tests[0].id);
+  assert.equal(individual.status, 'passed', individual.message);
+  assert.deepEqual(individual.cases.map(({ status }) => status), ['passed', 'idle']);
+  const other = await workspace.test(tests[1].id);
+  const combined = accumulateTestResult(individual, other);
+  assert.deepEqual(combined.cases.map(({ status }) => status), ['passed', 'failed']);
+  assert.deepEqual(combined.counts, { passed: 1, failed: 1, errored: 0 });
+  assert.deepEqual(accumulateTestResult(combined, individual).counts, combined.counts);
 
   await put('solucion.wtest', 'test "suma" { assert.equals(3, 1 + 1) }\n');
   const failed = await workspace.test();

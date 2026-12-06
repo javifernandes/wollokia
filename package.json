@@ -11,6 +11,7 @@
   "dependencies": {
     "@ontahi/core": "1.0.0-alpha.22",
     "@ontahi/devtools": "1.0.0-alpha.22",
+    "@ontahi/react": "1.0.0-alpha.22",
     "@ontahi/runtime-express": "1.0.0-alpha.22",
     "@shikijs/themes": "4.6.0",
     "diff": "^9.0.0",
@@ -23,6 +24,7 @@
     "react-markdown": "^10.1.0",
     "shiki": "^4.6.0",
     "shiki-lang-wollok": "0.1.0",
+    "wollok-ts": "4.3.0",
     "wollok-ts-cli": "^1.1.1"
   },
   "devDependencies": {

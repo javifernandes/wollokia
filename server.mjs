@@ -1,15 +1,17 @@
 import { realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
 import { createInMemoryDataGraphStorage, field, graphSchema as schema } from '@ontahi/core/data-graph';
 import { entity } from '@ontahi/core/entity';
-import { createApplicationRuntimeProtocol, ontahi } from '@ontahi/core/runtime/server';
+import { createApplicationRuntimeProtocol, inProcessTasks, ontahi } from '@ontahi/core/runtime/server';
 import { ontahiExpress } from '@ontahi/runtime-express';
+import { createExpressRuntimeProtocolWebSocketServer } from '@ontahi/runtime-express/runtime-protocol';
 import express from 'express';
 import { Effect } from 'effect';
 import { openCode } from './opencode.mjs';
 import { localState } from './local-state.mjs';
-import { changesBetween, snapshotId, wollokWorkspace } from './workspace.mjs';
+import { accumulateTestResult, changesBetween, snapshotId, wollokWorkspace } from './workspace.mjs';
 
 export function createWollokia({ agent, origin, workspace, storage, devtools = false }) {
   const saved = storage?.data ?? {};
@@ -18,7 +20,7 @@ export function createWollokia({ agent, origin, workspace, storage, devtools = f
   let activeTurn = saved.activeTurn ? {
     ...saved.activeTurn, before: new Map(saved.activeTurn.before), recovered: true,
   } : undefined;
-  let testing = false;
+  let testRun = null;
   let testResult = saved.testResult;
   let interrupted = false;
   const diffs = new Map(saved.diffs);
@@ -29,15 +31,25 @@ export function createWollokia({ agent, origin, workspace, storage, devtools = f
     diffs: [...diffs],
   });
   const blank = { messages: [], error: '', question: null, busy: false };
-  const exclusive = action => input => Effect.promise(async () => {
+  const exclusive = action => (...args) => Effect.promise(async () => {
     if (mutating) throw new Error('Ya hay una solicitud en curso.');
     mutating = true;
     try {
-      return await action(input);
+      return await action(...args);
     } finally {
       mutating = false;
     }
   });
+
+  async function executeTests(testId) {
+    testRun = { testId: testId ?? null };
+    try {
+      testResult = accumulateTestResult(testResult, await workspace.test(testId));
+      await persist();
+    } finally {
+      testRun = null;
+    }
+  }
 
   async function inspect() {
     const observedTurn = activeTurn;
@@ -47,12 +59,20 @@ export function createWollokia({ agent, origin, workspace, storage, devtools = f
       const turn = activeTurn;
       const after = await workspace.snapshot();
       if (activeTurn === turn) {
+        let changes;
         if (state.turnId && state.turnId !== turn.previous) {
-          diffs.set(state.turnId, changesBetween(turn.before, after));
+          changes = changesBetween(turn.before, after);
+          diffs.set(state.turnId, changes);
         }
         interrupted = turn.recovered && (!state.finished || state.turnId === turn.previous);
         activeTurn = undefined;
-        await persist();
+        const persisted = persist();
+        if (state.finished && !state.error && changes?.length) {
+          void executeTests().catch(error => {
+            testResult = { status: 'error', message: error.message, revision: snapshotId(after) };
+          });
+        }
+        await persisted;
       }
     }
     if (activeTurn && activeTurn === observedTurn && state.turnId === activeTurn.previous && !state.busy &&
@@ -70,16 +90,126 @@ export function createWollokia({ agent, origin, workspace, storage, devtools = f
       error: pending && !open ? 'OpenCode pidió una interacción que esta versión no admite.' :
         state.error || (interrupted ? 'El turno se interrumpió. Podés seguir con un nuevo mensaje.' : ''),
       busy: state.busy || Boolean(pending || activeTurn),
+      run: activeTurn?.run ?? null,
       question: open ? {
         id: pending.id, text: question.question,
         ...(pending.tool?.callID ? { callId: pending.tool.callID } : {}),
       } : null,
       diffs: Object.fromEntries(diffs),
-      testing,
+      testing: Boolean(testRun),
+      testRun,
       testResult: testResult ? {
         ...testResult, stale: testResult.revision !== revision || Boolean(testResult.changedWhileRunning),
       } : null,
     };
+  }
+
+  async function startTurn({ text }, run) {
+    if (text.length > 8000) throw new Error('El mensaje es demasiado largo.');
+    if ((await inspect()).busy || testRun) throw new Error('Hay una ejecución en curso.');
+    if (!session) {
+      await agent.check();
+      session = (await agent.create()).id;
+    }
+    const previous = (await agent.snapshot(session)).turnId;
+    const turn = { previous, before: await workspace.snapshot(), started: Date.now(), run };
+    activeTurn = turn;
+    interrupted = false;
+    await persist();
+    return turn;
+  }
+
+  async function streamTurn(turn, text, context, signal) {
+    const controller = new AbortController();
+    const streamSignal = AbortSignal.any([controller.signal, signal]);
+    const parts = new Map();
+    let changed = false;
+    let refresh = true;
+    let sent = false;
+    try {
+      try {
+        const connectTimeout = setTimeout(() => controller.abort(), 3000);
+        try {
+          const stream = await agent.subscribe(session, streamSignal, ({ type, properties }) => {
+            if (type === 'message.part.updated') {
+              const { part } = properties;
+              if (part.type === 'text' && !part.synthetic && !part.ignored) {
+                parts.set(part.id, { text: part.text, streamed: parts.get(part.id)?.streamed ?? false });
+                changed = true;
+              } else if (parts.delete(part.id)) changed = true;
+            } else if (type === 'message.part.delta' && properties.field === 'text') {
+              const part = parts.get(properties.partID);
+              if (part) {
+                part.text += properties.delta;
+                part.streamed = true;
+                changed = true;
+              }
+            } else if (type === 'message.part.removed') {
+              if (parts.delete(properties.partID)) changed = true;
+            } else if (type.startsWith('question.') || type.startsWith('session.')) {
+              refresh = true;
+            }
+          });
+          void stream.closed.catch(() => {});
+        } finally {
+          clearTimeout(connectTimeout);
+        }
+      } catch {
+        // The session snapshot can still finish the run if its event stream is unavailable.
+      }
+      signal.throwIfAborted();
+      await agent.send(session, text);
+      sent = true;
+      let state;
+      let nextRefresh = 0;
+      let lastProgress;
+      while (activeTurn === turn && !signal.aborted) {
+        if (refresh || Date.now() >= nextRefresh) {
+          refresh = false;
+          state = await inspect();
+          nextRefresh = Date.now() + 500;
+          changed = true;
+        }
+        if (changed && activeTurn === turn) {
+          changed = false;
+          const currentTurn = state.messages.at(-1)?.turnId;
+          const messages = currentTurn && currentTurn !== turn.previous
+            ? state.messages.filter(message => message.turnId === currentTurn) : [];
+          const present = new Set(messages.map(message => message.id));
+          const streamed = [...parts].filter(([id, part]) => part.streamed && !present.has(id));
+          const progress = {
+            phase: state.question ? 'question' : 'responding',
+            messages: messages.map(message => parts.get(message.id)?.streamed && message.role === 'assistant'
+              ? { ...message, text: parts.get(message.id).text } : message),
+          };
+          if (currentTurn !== turn.previous && currentTurn) {
+            progress.messages.push(...streamed.map(([id, part]) =>
+              ({ id, role: 'assistant', text: part.text, turnId: currentTurn })));
+          }
+          const serialized = JSON.stringify(progress);
+          if (lastProgress !== serialized) {
+            await Effect.runPromise(context.progress({
+              phase: progress.phase,
+              // The published Runtime Protocol only accepts phase, message and percent.
+              message: JSON.stringify(progress.messages),
+            }), { signal });
+            lastProgress = serialized;
+          }
+        }
+        if (activeTurn === turn) await delay(80, undefined, { signal });
+      }
+      const complete = await inspect();
+      if (complete.error) throw new Error(complete.error);
+      return true;
+    } catch (error) {
+      if (activeTurn === turn && !sent) {
+        activeTurn = undefined;
+        await persist();
+      }
+      throw error;
+    } finally {
+      controller.abort();
+    }
   }
 
   const Conversation = entity({
@@ -93,26 +223,15 @@ export function createWollokia({ agent, origin, workspace, storage, devtools = f
       }),
       send: operation({
         input: schema.object({ text: schema.nonEmptyString() }),
-        output: schema.boolean(),
-        run: exclusive(async ({ text }) => {
-          if (text.length > 8000) throw new Error('El mensaje es demasiado largo.');
-          if (testing || (await inspect()).busy) throw new Error('Hay una ejecución en curso.');
-          if (!session) {
-            await agent.check();
-            session = (await agent.create()).id;
-          }
-          const previous = (await agent.snapshot(session)).turnId;
-          activeTurn = { previous, before: await workspace.snapshot(), started: Date.now() };
-          interrupted = false;
-          try {
-            await persist();
-            await agent.send(session, text);
-          } catch (error) {
-            activeTurn = undefined;
-            await persist();
-            throw error;
-          }
-          return true;
+        durable: {
+          runtime: 'in-process',
+          progress: schema.object({ phase: schema.string(), message: schema.string() }),
+          finalOutput: schema.boolean(),
+        },
+        run: (input, context) => Effect.gen(function* () {
+          const run = { taskId: context.taskId, runId: context.runId };
+          const turn = yield* exclusive(startTurn)(input, run);
+          return yield* Effect.promise(signal => streamTurn(turn, input.text, context, signal));
         }),
       }),
       answer: operation({
@@ -127,16 +246,23 @@ export function createWollokia({ agent, origin, workspace, storage, devtools = f
       runTests: operation({
         output: schema.boolean(),
         run: exclusive(async () => {
-          if ((await inspect()).busy) throw new Error('Esperá a que termine el turno.');
-          testing = true;
-          try {
-            testResult = await workspace.test();
-            await persist();
-            return true;
-          } finally {
-            testing = false;
-          }
+          if ((await inspect()).busy || testRun) throw new Error('Ya hay una ejecución en curso.');
+          await executeTests();
+          return true;
         }),
+      }),
+      runTest: operation({
+        input: schema.object({ testId: schema.nonEmptyString() }),
+        output: schema.boolean(),
+        run: exclusive(async ({ testId }) => {
+          if ((await inspect()).busy || testRun) throw new Error('Ya hay una ejecución en curso.');
+          await executeTests(testId);
+          return true;
+        }),
+      }),
+      listTests: operation({
+        output: schema.json(),
+        run: () => Effect.promise(() => workspace.listTests()),
       }),
       readCode: operation({
         output: schema.json(),
@@ -149,7 +275,9 @@ export function createWollokia({ agent, origin, workspace, storage, devtools = f
     }),
   });
 
-  const application = ontahi({ storage: createInMemoryDataGraphStorage(), entities: [Conversation] });
+  const application = ontahi({
+    storage: createInMemoryDataGraphStorage(), entities: [Conversation], tasks: inProcessTasks(),
+  });
   const receiver = createApplicationRuntimeProtocol({ application, policies: [] });
   const app = express();
   app.disable('x-powered-by');
@@ -168,6 +296,10 @@ export function createWollokia({ agent, origin, workspace, storage, devtools = f
     runtimeProtocol: { receiver, context: () => ({ principal: null }) },
   }));
   app.use(express.static(fileURLToPath(new URL('./dist', import.meta.url))));
+  app.observeRuns = server => createExpressRuntimeProtocolWebSocketServer({
+    server, receiver, context: () => ({ principal: null }),
+    authorizeUpgrade: request => request.headers.origin === origin && request.headers.host === new URL(origin).host,
+  });
   return app;
 }
 
@@ -187,11 +319,12 @@ async function main() {
   });
   await agent.check();
   const storage = process.env.WOLLOKIA_STATE_DIR ? await localState(process.env.WOLLOKIA_STATE_DIR) : undefined;
-  createWollokia({
+  const app = createWollokia({
     agent, origin, workspace: wollokWorkspace(directory), storage,
     devtools: process.env.WOLLOKIA_DEVTOOLS === '1',
-  })
-    .listen(port, '127.0.0.1', () => console.log(origin));
+  });
+  const server = app.listen(port, '127.0.0.1', () => console.log(origin));
+  app.observeRuns(server);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

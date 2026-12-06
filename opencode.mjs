@@ -30,10 +30,14 @@ export function openCode({ origin, directory, authorization, model, request = fe
     throw new Error('OpenCode debe escuchar en http://127.0.0.1.');
   }
 
-  async function call(path, body) {
+  function address(path) {
     const url = new URL(path, endpoint);
     url.searchParams.set('directory', directory);
-    const response = await request(url, {
+    return url;
+  }
+
+  async function call(path, body) {
+    const response = await request(address(path), {
       method: body === undefined ? 'GET' : 'POST',
       headers: {
         ...(authorization ? { authorization } : {}),
@@ -48,6 +52,33 @@ export function openCode({ origin, directory, authorization, model, request = fe
   }
 
   return {
+    async subscribe(session, signal, onEvent) {
+      const response = await request(address('/event'), {
+        headers: { accept: 'text/event-stream', ...(authorization ? { authorization } : {}) },
+        signal,
+      });
+      if (!response.ok || !response.body) throw new Error('OpenCode no pudo abrir el stream.');
+      const closed = (async () => {
+        let buffer = '';
+        const decoder = new TextDecoder();
+        for await (const chunk of response.body) {
+          buffer += decoder.decode(chunk, { stream: true });
+          for (let boundary; (boundary = /\r?\n\r?\n/.exec(buffer));) {
+            const frame = buffer.slice(0, boundary.index);
+            buffer = buffer.slice(boundary.index + boundary[0].length);
+            const data = frame.split(/\r?\n/).filter(line => line.startsWith('data:'))
+              .map(line => line.slice(5).trimStart()).join('\n');
+            if (!data) continue;
+            const event = JSON.parse(data);
+            const properties = event.properties;
+            if ((properties?.sessionID ?? properties?.part?.sessionID ?? properties?.info?.sessionID) === session) {
+              onEvent(event);
+            }
+          }
+        }
+      })();
+      return { closed };
+    },
     async check() {
       const agents = await call('/agent');
       const agent = agents.find(candidate => candidate.name === 'estudiante');

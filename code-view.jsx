@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createHighlighterCore } from 'shiki/core';
 import { createOnigurumaEngine } from 'shiki/engine/oniguruma';
 import dark from '@shikijs/themes/github-dark';
@@ -15,8 +15,13 @@ function loadHighlighter() {
   return highlighter;
 }
 
-export function CodeView({ text, file, lineNumbers = true }) {
+export function CodeView({ text, file, lineNumbers = true, target }) {
   const [highlight, setHighlight] = useState(null);
+  const destination = useRef(null);
+  const targetLine = target?.file === file ? target.line : undefined;
+  useEffect(() => {
+    if (targetLine) destination.current?.scrollIntoView({ block: 'center' });
+  }, [target, targetLine]);
   useEffect(() => {
     let current = true;
     loadHighlighter().then(engine => {
@@ -34,7 +39,8 @@ export function CodeView({ text, file, lineNumbers = true }) {
   return (
     <pre className={lineNumbers ? 'source' : 'source source-snippet'} aria-label={file}><code>
       {lines.map((line, number) => (
-        <span className="source-line" key={number}>
+        <span className={targetLine === number + 1 ? 'source-line source-target' : 'source-line'} key={number}
+          ref={targetLine === number + 1 ? destination : undefined}>
           {lineNumbers && <span className="line-number" aria-hidden="true">{number + 1}</span>}
           <span>{line.map(({ content, variants }, index) =>
             <span className="source-token" key={index} style={{

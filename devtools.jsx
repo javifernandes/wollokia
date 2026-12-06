@@ -2,9 +2,27 @@ import React from 'react';
 import { createDiagnosticRuntimeTransportRouter } from '@ontahi/devtools';
 import { OntahiDevtools } from '@ontahi/devtools/react';
 
-const backgroundOperations = new Set(['Conversation.inspect', 'Conversation.readCode']);
+const backgroundOperations = new Set(['Conversation.inspect', 'Conversation.readCode', 'Conversation.listTests']);
 
-export function createDevtools(request) {
+export function createDevtools(request, socket) {
+  const livePayloads = new WeakMap();
+  const diagnosticSocket = {
+    ...socket,
+    durableOperation: {
+      async *observe(run, options) {
+        for await (const snapshot of socket.durableOperation.observe(run, options)) {
+          if (!snapshot.progress?.message) {
+            yield snapshot;
+            continue;
+          }
+          const { message, ...progress } = snapshot.progress;
+          const summary = { ...snapshot, progress };
+          livePayloads.set(summary, message);
+          yield summary;
+        }
+      },
+    },
+  };
   const transport = createDiagnosticRuntimeTransportRouter({
     diagnostics: {
       capacity: 200,
@@ -18,11 +36,18 @@ export function createDevtools(request) {
         return undefined;
       },
     },
-    transports: { http: { descriptor: { kind: 'fetch' }, request } },
+    transports: { http: { descriptor: { kind: 'fetch' }, request }, socket: diagnosticSocket },
+    routing: { operation: 'http', 'durable.operation.observe': 'socket' },
   });
   return {
     request: envelope => backgroundOperations.has(envelope.body?.operationId)
       ? request(envelope) : transport.request(envelope),
+    async *observe(run, options) {
+      for await (const snapshot of transport.durableOperation.observe(run, options)) {
+        const message = livePayloads.get(snapshot);
+        yield message === undefined ? snapshot : { ...snapshot, progress: { ...snapshot.progress, message } };
+      }
+    },
     panel: (
       <div className="ontahi-devtools">
         <OntahiDevtools runtimeTransport={transport} console={false} />

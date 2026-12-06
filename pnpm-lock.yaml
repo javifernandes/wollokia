@@ -14,6 +14,9 @@ importers:
       '@ontahi/devtools':
         specifier: 1.0.0-alpha.22
         version: 1.0.0-alpha.22(@tanstack/react-query@5.108.5(@types/react@19.3.3)(react@18.3.1))(@types/node@26.6.11)(@types/react@19.3.3)(react@18.3.1)(typescript@5.5.3)
+      '@ontahi/react':
+        specifier: 1.0.0-alpha.22
+        version: 1.0.0-alpha.22(@tanstack/react-query@5.108.5(@types/react@19.3.3)(react@18.3.1))(@types/node@26.6.11)(@types/react@19.3.3)(react@18.3.1)(typescript@5.5.3)
       '@ontahi/runtime-express':
         specifier: 1.0.0-alpha.22
         version: 1.0.0-alpha.22(@types/node@26.6.11)(express@4.22.3)(typescript@5.5.3)
@@ -50,6 +53,9 @@ importers:
       shiki-lang-wollok:
         specifier: 0.1.0
         version: 0.1.0
+      wollok-ts:
+        specifier: 4.3.0
+        version: 4.3.0
       wollok-ts-cli:
         specifier: ^1.1.1
         version: 1.1.1

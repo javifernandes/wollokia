@@ -6,6 +6,8 @@ import test from 'node:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { createSqliteTaskStorage } from '@ontahi/sqlite/tasks';
 import { openCode } from './opencode/client.mjs';
 import { appAgentHeading } from './opencode/agent-config.mjs';
 import { createWollokia } from './app.mjs';
@@ -42,7 +44,6 @@ test('observes partial output, answers an open question in the same run, and per
         case '/session/ses_fixture/prompt_async':
           assert.equal(JSON.parse(options.body).agent, 'estudiante');
           prompts++;
-          pending = true;
           emit('message.part.updated', { part: { id: 'part_preview', type: 'text', text: '' } });
           emit('message.part.delta', { partID: 'part_preview', field: 'text', delta: 'Voy a' });
           return new Response(null, { status: 204 });
@@ -66,7 +67,7 @@ test('observes partial output, answers an open question in the same run, and per
             finish: 'stop', time: { completed: 1 },
           }, parts: [{ id: 'part_assistant', type: 'text', text: 'Agregué la clase.' }] }] : []),
         ] : []);
-        case '/session/status': return json(pending ? { ses_fixture: { type: 'busy' } } : {});
+        case '/session/status': return json(prompts && !replies ? { ses_fixture: { type: 'busy' } } : {});
         case '/question': return json(pending ? [{
           id: 'que_fixture', sessionID: 'ses_fixture',
           tool: { callID: 'call_fixture' },
@@ -96,9 +97,16 @@ test('observes partial output, answers an open question in the same run, and per
   };
   const directory = await mkdtemp(path.join(tmpdir(), 'wollokia-persistence-test-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
+  let database;
+  t.after(() => database?.close());
   const mount = async (devtools = false) => {
     server.removeAllListeners('request');
-    const app = createWollokia({ agent, origin, workspace, storage: await localState(directory), devtools });
+    database?.close();
+    database = new DatabaseSync(path.join(directory, 'tasks.sqlite'));
+    const app = createWollokia({
+      agent, origin, workspace, storage: await localState(directory), devtools,
+      taskStorage: createSqliteTaskStorage({ database }),
+    });
     server.on('request', app);
     return app;
   };
@@ -137,17 +145,24 @@ test('observes partial output, answers an open question in the same run, and per
   const { taskId, runId } = accepted.value;
   const run = { taskId, runId };
   const inspectRun = async () => (await request('durable.operation', { kind: 'inspect', run })).body?.snapshot;
-  const first = await until(async () => (await invoke('inspect')).value, value => value.question);
-  assert.deepEqual(first.run, run);
-  assert.deepEqual(first.question, { id: 'que_fixture', text: '¿Cómo querés llamar a la clase?', callId: 'call_fixture' });
-  assert.equal(first.messages.length, 1);
   const partial = await until(inspectRun, snapshot => snapshot?.progress?.message &&
     JSON.parse(snapshot.progress.message).some(message => message.text === 'Voy a'));
-  assert.equal(partial.progress.phase, 'question');
+  assert.equal(partial.progress.phase, 'responding');
   emit('message.part.delta', { partID: 'part_preview', field: 'text', delta: ' agregarla.' });
   const expanded = await until(inspectRun, snapshot => snapshot?.progress?.message &&
     JSON.parse(snapshot.progress.message).some(message => message.text === 'Voy a agregarla.'));
   assert.equal(expanded.status, 'running');
+  pending = true;
+  emit('question.asked', {});
+  await until(inspectRun, snapshot => snapshot?.status === 'waiting');
+  const first = (await invoke('inspect')).value;
+  assert.deepEqual(first.run, run);
+  assert.deepEqual(first.question, { id: 'que_fixture', text: '¿Cómo querés llamar a la clase?', callId: 'call_fixture' });
+  assert.equal(first.messages.length, 1);
+  await mount(true);
+  assert.equal((await inspectRun()).status, 'waiting');
+  assert.deepEqual((await invoke('inspect')).value.run, run);
+  assert.deepEqual((await invoke('inspect')).value.question, first.question);
   const answer = { questionId: first.question.id, text: 'PedidoSpike' };
   assert.equal((await invoke('answer', answer)).ok, true);
   assert.equal((await invoke('answer', answer)).ok, false);

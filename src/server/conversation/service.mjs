@@ -1,7 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { accumulateTestResult, changesBetween, snapshotId } from '../workspace.mjs';
 
-export function createConversation({ agent, workspace, storage }) {
+export function createConversation({ agent, workspace, storage, getRun, respondToRun }) {
   const saved = storage?.data ?? {};
   let session = saved.session;
   let mutating = false;
@@ -14,7 +14,9 @@ export function createConversation({ agent, workspace, storage }) {
   const diffs = new Map(saved.diffs);
   const persist = () => storage?.save({
     session,
-    activeTurn: activeTurn && { started: activeTurn.started, previous: activeTurn.previous, before: [...activeTurn.before] },
+    activeTurn: activeTurn && {
+      started: activeTurn.started, previous: activeTurn.previous, before: [...activeTurn.before], run: activeTurn.run,
+    },
     testResult,
     diffs: [...diffs],
   });
@@ -107,13 +109,13 @@ export function createConversation({ agent, workspace, storage }) {
     return turn;
   }
 
-  async function streamTurn(turn, text, reportProgress, signal) {
+  async function streamTurn(turn, { text, response }, reportProgress, signal) {
     const controller = new AbortController();
     const streamSignal = AbortSignal.any([controller.signal, signal]);
     const parts = new Map();
     let changed = false;
     let refresh = true;
-    let sent = false;
+    let sent = !text;
     try {
       try {
         const connectTimeout = setTimeout(() => controller.abort(), 3000);
@@ -146,8 +148,17 @@ export function createConversation({ agent, workspace, storage }) {
         // The session snapshot can still finish the run if its event stream is unavailable.
       }
       signal.throwIfAborted();
-      await agent.send(session, text);
-      sent = true;
+      if (text) {
+        await agent.send(session, text);
+        sent = true;
+      }
+      if (response) {
+        const { question } = await agent.snapshot(session);
+        if (question?.id === response.interactionId) {
+          turn.recovered = false;
+          await agent.answer(session, response.interactionId, response.value);
+        }
+      }
       let state;
       let nextRefresh = 0;
       let lastProgress;
@@ -180,11 +191,12 @@ export function createConversation({ agent, workspace, storage }) {
             lastProgress = serialized;
           }
         }
+        if (state.question) return state.question;
         if (activeTurn === turn) await delay(80, undefined, { signal });
       }
       const complete = await inspect();
       if (complete.error) throw new Error(complete.error);
-      return true;
+      return null;
     } catch (error) {
       if (activeTurn === turn && !sent) {
         activeTurn = undefined;
@@ -197,10 +209,27 @@ export function createConversation({ agent, workspace, storage }) {
   }
 
   const answer = exclusive(async ({ questionId, text }) => {
-    if (!session || text.length > 500) throw new Error('Respuesta inválida.');
-    await agent.answer(session, questionId, text);
+    if (!session || !text.trim() || text.length > 500) throw new Error('Respuesta inválida.');
+    if (activeTurn?.run) {
+      const run = activeTurn.run;
+      const task = await getRun(run);
+      if (task.status !== 'waiting' || task.interaction?.id !== questionId) {
+        throw new Error('La pregunta ya no está pendiente.');
+      }
+      await respondToRun(run, { interactionId: questionId, value: text });
+    } else {
+      await agent.answer(session, questionId, text);
+    }
     return true;
   });
+
+  async function inspectForClient() {
+    const state = await inspect();
+    if (!state.question || !state.run) return state;
+    const task = await getRun(state.run);
+    return task.status === 'waiting' && task.interaction?.id === state.question.id
+      ? state : { ...state, question: null };
+  }
 
   const runTests = exclusive(async testId => {
     if ((await inspect()).busy || testRun) throw new Error('Ya hay una ejecución en curso.');
@@ -209,9 +238,17 @@ export function createConversation({ agent, workspace, storage }) {
   });
 
   async function send(input, run, reportProgress, signal) {
+    if (activeTurn?.run?.runId === run.runId) return streamTurn(activeTurn, {}, reportProgress, signal);
     const turn = await exclusive(startTurn)(input, run);
-    return streamTurn(turn, input.text, reportProgress, signal);
+    return streamTurn(turn, input, reportProgress, signal);
   }
 
-  return { inspect, send, answer, runTests };
+  async function resume(run, response, reportProgress, signal) {
+    if (activeTurn?.run?.runId === run.runId) {
+      return streamTurn(activeTurn, { response }, reportProgress, signal);
+    }
+    return null;
+  }
+
+  return { inspectForClient, send, resume, answer, runTests };
 }

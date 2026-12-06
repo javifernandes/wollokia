@@ -1,0 +1,38 @@
+import { realpath, stat } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createWollokia } from './app.mjs';
+import { localState } from './conversation/local-state.mjs';
+import { openCode } from './opencode/client.mjs';
+import { wollokWorkspace } from './workspace.mjs';
+
+async function main() {
+  if (!process.env.WOLLOKIA_REPO) throw new Error('Configurá WOLLOKIA_REPO con un clon descartable.');
+  const directory = await realpath(process.env.WOLLOKIA_REPO);
+  await stat(path.join(directory, '.git'));
+  await stat(path.join(directory, 'solucion.wlk'));
+  const port = Number(process.env.PORT ?? 4180);
+  const origin = `http://127.0.0.1:${port}`;
+  const password = process.env.OPENCODE_SERVER_PASSWORD;
+  const agent = openCode({
+    directory,
+    origin: process.env.OPENCODE_URL ?? 'http://127.0.0.1:49172',
+    authorization: password && `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}`,
+    model: { providerID: 'opencode', modelID: 'big-pickle' },
+  });
+  await agent.check();
+  const storage = process.env.WOLLOKIA_STATE_DIR ? await localState(process.env.WOLLOKIA_STATE_DIR) : undefined;
+  const app = createWollokia({
+    agent, origin, workspace: wollokWorkspace(directory), storage,
+    devtools: process.env.WOLLOKIA_DEVTOOLS === '1',
+  });
+  const server = app.listen(port, '127.0.0.1', () => console.log(origin));
+  app.observeRuns(server);
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch(error => {
+    console.error(error.message);
+    process.exitCode = 1;
+  });
+}

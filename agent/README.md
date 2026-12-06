@@ -1,6 +1,6 @@
 # Configuración del agente estudiante
 
-Wollok.ia carga el adapter de [estudiante](../estudiante.md) y los documentos
+Wollok.ia carga el adapter de [estudiante](./estudiante.md) y los documentos
 de este directorio desde el launcher. OpenCode recibe el prompt completo y
 habilita la herramienta de preguntas abiertas. El registrador también
 pertenece a la app y opera sobre el repo del ejercicio.

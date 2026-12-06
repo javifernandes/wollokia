@@ -6,7 +6,7 @@ código, cambios por turno y tests en el navegador.
 
 ## Cómo usarlo
 
-Necesitás Node.js 22 o superior, pnpm, Git con nombre y correo configurados,
+Necesitás Node.js 22.18 o superior, pnpm, Git con nombre y correo configurados,
 y OpenCode **1.19.6** en el PATH (`npm install -g opencode-ai@1.19.6`).
 Wollok CLI se instala con las dependencias de la app.
 Para el registro automático del turno se recomienda Python 3.9 o superior.
@@ -29,8 +29,13 @@ El clon aporta el enunciado, el código y los tests. No hace falta copiar un
 adapter ni modificar su configuración.
 
 Al volver a ejecutar la app con el mismo clon se recuperan la conversación,
-los diffs y la última corrida de tests. El estado se guarda en `.local-state/`
-y el agente puede editar y commitear en el clon del ejercicio. La app corre en
+los diffs y la última corrida de tests. En `.local-state/`, OpenCode guarda
+los mensajes en `opencode.sqlite`. Wollok.ia guarda en `conversation.json`
+el ID de sesión, los diffs, el resultado de tests y los datos para revisar un
+turno que quedó abierto. Las ejecuciones observables de Ontahí viven en memoria
+durante el proceso.
+
+El agente puede editar y commitear en el clon del ejercicio. La app corre en
 tu máquina y usa `opencode/big-pickle` para procesar los mensajes y el contexto
 del ejercicio en el servicio de OpenCode.
 
@@ -42,3 +47,12 @@ el chat ni el código en el registro de diagnóstico.
 `pnpm test` verifica el flujo local con OpenCode simulado y Wollok CLI real.
 El ícono y la paleta provienen del
 [sitio oficial de Wollok](https://github.com/uqbar-project/website-wollok-ts).
+
+## Estructura
+
+- `src/client` contiene la app React, los componentes de UI, el modelo de presentación y la conexión con Ontahí.
+- `src/server/app.mjs` conecta Express con Ontahí. `src/server/entities` declara las operaciones.
+- `src/server/conversation` coordina los turnos, el streaming y el estado local. `src/server/opencode` integra el proveedor.
+- `agent` contiene el prompt, las instrucciones y el script de registro del agente.
+
+`index.html` es la entrada de Vite. Los tests están junto al código que verifican.

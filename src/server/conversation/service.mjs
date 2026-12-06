@@ -1,19 +1,7 @@
-import { realpath, stat } from 'node:fs/promises';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { createInMemoryDataGraphStorage, field, graphSchema as schema } from '@ontahi/core/data-graph';
-import { entity } from '@ontahi/core/entity';
-import { createApplicationRuntimeProtocol, inProcessTasks, ontahi } from '@ontahi/core/runtime/server';
-import { ontahiExpress } from '@ontahi/runtime-express';
-import { createExpressRuntimeProtocolWebSocketServer } from '@ontahi/runtime-express/runtime-protocol';
-import express from 'express';
-import { Effect } from 'effect';
-import { openCode } from './opencode.mjs';
-import { localState } from './local-state.mjs';
-import { accumulateTestResult, changesBetween, snapshotId, wollokWorkspace } from './workspace.mjs';
+import { accumulateTestResult, changesBetween, snapshotId } from '../workspace.mjs';
 
-export function createWollokia({ agent, origin, workspace, storage, devtools = false }) {
+export function createConversation({ agent, workspace, storage }) {
   const saved = storage?.data ?? {};
   let session = saved.session;
   let mutating = false;
@@ -31,7 +19,7 @@ export function createWollokia({ agent, origin, workspace, storage, devtools = f
     diffs: [...diffs],
   });
   const blank = { messages: [], error: '', question: null, busy: false };
-  const exclusive = action => (...args) => Effect.promise(async () => {
+  const exclusive = action => async (...args) => {
     if (mutating) throw new Error('Ya hay una solicitud en curso.');
     mutating = true;
     try {
@@ -39,7 +27,7 @@ export function createWollokia({ agent, origin, workspace, storage, devtools = f
     } finally {
       mutating = false;
     }
-  });
+  };
 
   async function executeTests(testId) {
     testRun = { testId: testId ?? null };
@@ -119,7 +107,7 @@ export function createWollokia({ agent, origin, workspace, storage, devtools = f
     return turn;
   }
 
-  async function streamTurn(turn, text, context, signal) {
+  async function streamTurn(turn, text, reportProgress, signal) {
     const controller = new AbortController();
     const streamSignal = AbortSignal.any([controller.signal, signal]);
     const parts = new Map();
@@ -188,11 +176,7 @@ export function createWollokia({ agent, origin, workspace, storage, devtools = f
           }
           const serialized = JSON.stringify(progress);
           if (lastProgress !== serialized) {
-            await Effect.runPromise(context.progress({
-              phase: progress.phase,
-              // The published Runtime Protocol only accepts phase, message and percent.
-              message: JSON.stringify(progress.messages),
-            }), { signal });
+            await reportProgress(progress);
             lastProgress = serialized;
           }
         }
@@ -212,124 +196,22 @@ export function createWollokia({ agent, origin, workspace, storage, devtools = f
     }
   }
 
-  const Conversation = entity({
-    name: 'Conversation',
-    fields: { id: field.id() },
-    domainOperationDefaults: { authority: 'server', exposure: 'bridge' },
-    operations: ({ operation }) => ({
-      inspect: operation({
-        output: schema.json(),
-        run: () => Effect.promise(inspect),
-      }),
-      send: operation({
-        input: schema.object({ text: schema.nonEmptyString() }),
-        durable: {
-          runtime: 'in-process',
-          progress: schema.object({ phase: schema.string(), message: schema.string() }),
-          finalOutput: schema.boolean(),
-        },
-        run: (input, context) => Effect.gen(function* () {
-          const run = { taskId: context.taskId, runId: context.runId };
-          const turn = yield* exclusive(startTurn)(input, run);
-          return yield* Effect.promise(signal => streamTurn(turn, input.text, context, signal));
-        }),
-      }),
-      answer: operation({
-        input: schema.object({ questionId: schema.nonEmptyString(), text: schema.nonEmptyString() }),
-        output: schema.boolean(),
-        run: exclusive(async ({ questionId, text }) => {
-          if (!session || text.length > 500) throw new Error('Respuesta inválida.');
-          await agent.answer(session, questionId, text);
-          return true;
-        }),
-      }),
-      runTests: operation({
-        output: schema.boolean(),
-        run: exclusive(async () => {
-          if ((await inspect()).busy || testRun) throw new Error('Ya hay una ejecución en curso.');
-          await executeTests();
-          return true;
-        }),
-      }),
-      runTest: operation({
-        input: schema.object({ testId: schema.nonEmptyString() }),
-        output: schema.boolean(),
-        run: exclusive(async ({ testId }) => {
-          if ((await inspect()).busy || testRun) throw new Error('Ya hay una ejecución en curso.');
-          await executeTests(testId);
-          return true;
-        }),
-      }),
-      listTests: operation({
-        output: schema.json(),
-        run: () => Effect.promise(() => workspace.listTests()),
-      }),
-      readCode: operation({
-        output: schema.json(),
-        run: () => Effect.promise(async () => [...await workspace.snapshot()].map(([file, text]) => ({ file, text }))),
-      }),
-      readExercise: operation({
-        output: schema.nullable(schema.string()),
-        run: () => Effect.promise(() => workspace.exercise()),
-      }),
-    }),
+  const answer = exclusive(async ({ questionId, text }) => {
+    if (!session || text.length > 500) throw new Error('Respuesta inválida.');
+    await agent.answer(session, questionId, text);
+    return true;
   });
 
-  const application = ontahi({
-    storage: createInMemoryDataGraphStorage(), entities: [Conversation], tasks: inProcessTasks(),
+  const runTests = exclusive(async testId => {
+    if ((await inspect()).busy || testRun) throw new Error('Ya hay una ejecución en curso.');
+    await executeTests(testId);
+    return true;
   });
-  const receiver = createApplicationRuntimeProtocol({ application, policies: [] });
-  const app = express();
-  app.disable('x-powered-by');
-  app.use((request, response, next) => {
-    if (request.get('host') !== new URL(origin).host ||
-        (request.method !== 'GET' && request.get('origin') !== origin)) {
-      response.sendStatus(403);
-      return;
-    }
-    next();
-  });
-  app.get('/wollokia-config', (_request, response) =>
-    response.set('Cache-Control', 'no-store').json({ devtools }));
-  app.use(ontahiExpress(application, {
-    legacyRuntimeEndpoints: false,
-    runtimeProtocol: { receiver, context: () => ({ principal: null }) },
-  }));
-  app.use(express.static(fileURLToPath(new URL('./dist', import.meta.url))));
-  app.observeRuns = server => createExpressRuntimeProtocolWebSocketServer({
-    server, receiver, context: () => ({ principal: null }),
-    authorizeUpgrade: request => request.headers.origin === origin && request.headers.host === new URL(origin).host,
-  });
-  return app;
-}
 
-async function main() {
-  if (!process.env.WOLLOKIA_REPO) throw new Error('Configurá WOLLOKIA_REPO con un clon descartable.');
-  const directory = await realpath(process.env.WOLLOKIA_REPO);
-  await stat(path.join(directory, '.git'));
-  await stat(path.join(directory, 'solucion.wlk'));
-  const port = Number(process.env.PORT ?? 4180);
-  const origin = `http://127.0.0.1:${port}`;
-  const password = process.env.OPENCODE_SERVER_PASSWORD;
-  const agent = openCode({
-    directory,
-    origin: process.env.OPENCODE_URL ?? 'http://127.0.0.1:49172',
-    authorization: password && `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}`,
-    model: { providerID: 'opencode', modelID: 'big-pickle' },
-  });
-  await agent.check();
-  const storage = process.env.WOLLOKIA_STATE_DIR ? await localState(process.env.WOLLOKIA_STATE_DIR) : undefined;
-  const app = createWollokia({
-    agent, origin, workspace: wollokWorkspace(directory), storage,
-    devtools: process.env.WOLLOKIA_DEVTOOLS === '1',
-  });
-  const server = app.listen(port, '127.0.0.1', () => console.log(origin));
-  app.observeRuns(server);
-}
+  async function send(input, run, reportProgress, signal) {
+    const turn = await exclusive(startTurn)(input, run);
+    return streamTurn(turn, input.text, reportProgress, signal);
+  }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  main().catch(error => {
-    console.error(error.message);
-    process.exitCode = 1;
-  });
+  return { inspect, send, answer, runTests };
 }

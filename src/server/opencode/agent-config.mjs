@@ -10,13 +10,14 @@ const references = [
   'registro-manual.md',
 ];
 export const appAgentHeading = '# Agente estudiante de Wollok.ia';
+const agentDirectory = new URL('../../../agent/', import.meta.url);
 
 export async function appAgentPrompt() {
-  const adapter = await readFile(new URL('./estudiante.md', import.meta.url), 'utf8');
-  const registrar = fileURLToPath(new URL('./agent/scripts/registrar-interaccion.sh', import.meta.url));
+  const adapter = await readFile(new URL('estudiante.md', agentDirectory), 'utf8');
+  const registrar = fileURLToPath(new URL('scripts/registrar-interaccion.sh', agentDirectory));
   const quotedRegistrar = "'" + registrar.replaceAll("'", "'\\''") + "'";
   const sections = await Promise.all(references.map(async name => {
-    const text = await readFile(new URL(`./agent/instructions/${name}`, import.meta.url), 'utf8');
+    const text = await readFile(new URL(`instructions/${name}`, agentDirectory), 'utf8');
     return text.replaceAll('sh scripts/registrar-interaccion.sh', `sh ${quotedRegistrar}`).trim();
   }));
   return [adapter.trim(), ...sections].join('\n\n---\n\n');

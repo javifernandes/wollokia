@@ -6,11 +6,11 @@ import test from 'node:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { openCode } from './opencode.mjs';
-import { appAgentHeading } from './agent-config.mjs';
-import { createWollokia } from './server.mjs';
+import { openCode } from './opencode/client.mjs';
+import { appAgentHeading } from './opencode/agent-config.mjs';
+import { createWollokia } from './app.mjs';
 import { snapshotId } from './workspace.mjs';
-import { localState } from './local-state.mjs';
+import { localState } from './conversation/local-state.mjs';
 
 test('observes partial output, answers an open question in the same run, and persists history', async t => {
   let pending = false;

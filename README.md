@@ -31,9 +31,14 @@ adapter ni modificar su configuración.
 Al volver a ejecutar la app con el mismo clon se recuperan la conversación,
 los diffs y la última corrida de tests. En `.local-state/`, OpenCode guarda
 los mensajes en `opencode.sqlite`. Wollok.ia guarda en `conversation.json`
-el ID de sesión, los diffs, el resultado de tests y los datos para revisar un
-turno que quedó abierto. Las ejecuciones observables de Ontahí viven en memoria
-durante el proceso.
+el ID de sesión, los diffs, el resultado de tests y la referencia del turno activo.
+Ontahí guarda la ejecución y su checkpoint en `tasks.sqlite`.
+
+Para probar la reanudación, dejá una pregunta abierta y ejecutá desde otra
+terminal el comando `kill -HUP` con el PID que imprime el launcher. Reinicia
+Express y conserva el proceso de OpenCode. Volvé al navegador para responder
+en el mismo turno. Si también se apaga OpenCode, se conserva el historial y la
+pregunta pendiente puede perderse, porque OpenCode espera la respuesta en memoria.
 
 El agente puede editar y commitear en el clon del ejercicio. La app corre en
 tu máquina y usa `opencode/big-pickle` para procesar los mensajes y el contexto
@@ -46,7 +51,8 @@ el chat ni el código en el registro de diagnóstico.
 
 Para desarrollar la interfaz, usá `pnpm local --watch --devtools /ruta/al/clon-del-ejercicio`.
 Vite actualiza React y CSS en el navegador. Express y OpenCode siguen corriendo
-en la misma sesión. Para aplicar cambios del servidor o del agente, reiniciá el launcher.
+en la misma sesión. Para aplicar cambios del servidor usá el comando de reinicio
+que imprime el launcher. Para cargar cambios del agente, volvé a iniciar el launcher completo.
 
 `pnpm test` verifica el flujo local con OpenCode simulado y Wollok CLI real.
 El ícono y la paleta provienen del

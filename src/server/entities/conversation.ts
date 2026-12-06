@@ -1,6 +1,7 @@
-import { field, graphSchema as schema } from '@ontahi/core/data-graph';
+import { field, graphSchema as schema } from '@ontahi/core';
 import { entity } from '@ontahi/core/entity';
 import { Effect } from 'effect';
+import { turnExecution } from '../conversation/turn-execution.ts';
 import type { createConversation } from '../conversation/service.mjs';
 import type { wollokWorkspace } from '../workspace.mjs';
 
@@ -15,7 +16,7 @@ export function conversationEntity(
     operations: ({ operation }) => ({
       inspect: operation({
         output: schema.json(),
-        run: () => Effect.promise(conversation.inspect),
+        run: () => Effect.promise(conversation.inspectForClient),
       }),
       send: operation({
         input: schema.object({ text: schema.nonEmptyString() }),
@@ -23,17 +24,9 @@ export function conversationEntity(
           runtime: 'in-process',
           progress: schema.object({ phase: schema.string(), message: schema.string() }),
           finalOutput: schema.boolean(),
+          execution: turnExecution(conversation),
         },
-        run: (input, context) => Effect.promise(signal => conversation.send(
-          input,
-          { taskId: context.taskId, runId: context.runId },
-          ({ phase, messages }) => Effect.runPromise(context.progress({
-            phase,
-            // The published Runtime Protocol only accepts phase, message and percent.
-            message: JSON.stringify(messages),
-          }), { signal }),
-          signal,
-        )),
+        run: () => Effect.dieMessage('El turno requiere ejecución con checkpoints.'),
       }),
       answer: operation({
         input: schema.object({ questionId: schema.nonEmptyString(), text: schema.nonEmptyString() }),

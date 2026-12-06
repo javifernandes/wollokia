@@ -37,11 +37,35 @@ export OPENCODE_DB="$WOLLOKIA_STATE_DIR/opencode.sqlite"
   exec node "$project_dir/src/server/opencode/launch.mjs" "$opencode_port"
 ) &
 launcher_pid=$!
-trap 'kill "$launcher_pid" 2>/dev/null || true; wait "$launcher_pid" 2>/dev/null || true' EXIT
+server_pid=''
+restart=0
+cleanup() {
+  if [[ -n "$server_pid" ]]; then
+    kill "$server_pid" 2>/dev/null || true
+    wait "$server_pid" 2>/dev/null || true
+  fi
+  kill "$launcher_pid" 2>/dev/null || true
+  wait "$launcher_pid" 2>/dev/null || true
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'restart=1; if [[ -n "$server_pid" ]]; then kill "$server_pid" 2>/dev/null || true; fi' HUP
 for ((attempt=0; attempt<240; attempt++)); do
   if curl -fsS -u "opencode:$OPENCODE_SERVER_PASSWORD" "$OPENCODE_URL/global/health" >/dev/null 2>&1; then
-    node src/server/main.mjs
-    exit
+    echo "Para reiniciar Wollok.ia conservando OpenCode: kill -HUP $$"
+    while true; do
+      restart=0
+      node src/server/main.mjs &
+      server_pid=$!
+      status=0
+      wait "$server_pid" || status=$?
+      if [[ "$restart" == 0 ]]; then
+        server_pid=''
+        exit "$status"
+      fi
+      wait "$server_pid" 2>/dev/null || true
+    done
   fi
   kill -0 "$launcher_pid" 2>/dev/null || break
   sleep 0.5

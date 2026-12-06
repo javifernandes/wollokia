@@ -1,7 +1,9 @@
 import { realpath, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
+import { createSqliteTaskStorage } from '@ontahi/sqlite/tasks';
 import { createWollokia } from './app.mjs';
 import { localState } from './conversation/local-state.mjs';
 import { openCode } from './opencode/client.mjs';
@@ -22,7 +24,10 @@ async function main() {
     model: { providerID: 'opencode', modelID: 'big-pickle' },
   });
   await agent.check();
-  const storage = process.env.WOLLOKIA_STATE_DIR ? await localState(process.env.WOLLOKIA_STATE_DIR) : undefined;
+  const stateDirectory = process.env.WOLLOKIA_STATE_DIR;
+  const storage = stateDirectory ? await localState(stateDirectory) : undefined;
+  const database = new DatabaseSync(stateDirectory ? path.join(stateDirectory, 'tasks.sqlite') : ':memory:');
+  database.exec('PRAGMA busy_timeout = 5000');
   const server = createServer();
   const vite = process.env.WOLLOKIA_WATCH === '1'
     ? await import('./watch.mjs').then(({ watchFrontend }) => watchFrontend(server))
@@ -31,6 +36,7 @@ async function main() {
     agent, origin, workspace: wollokWorkspace(directory), storage,
     devtools: process.env.WOLLOKIA_DEVTOOLS === '1',
     frontend: vite?.middlewares,
+    taskStorage: createSqliteTaskStorage({ database }),
   });
   server.on('request', app);
   app.observeRuns(server);

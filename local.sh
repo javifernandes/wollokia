@@ -2,15 +2,17 @@
 set -euo pipefail
 
 usage() {
-  echo 'Uso: pnpm local [--devtools] /ruta/al/clon-descartable' >&2
+  echo 'Uso: pnpm local [--devtools] [--watch] /ruta/al/clon-descartable' >&2
   exit 1
 }
 
 repo=''
 export WOLLOKIA_DEVTOOLS=0
+export WOLLOKIA_WATCH=0
 for arg in "$@"; do
   case "$arg" in
     --devtools) WOLLOKIA_DEVTOOLS=1 ;;
+    --watch) WOLLOKIA_WATCH=1 ;;
     -*) usage ;;
     *) [[ -z "$repo" ]] || usage; repo="$arg" ;;
   esac
@@ -25,7 +27,7 @@ opencode_port="${WOLLOKIA_OPENCODE_PORT:-49172}"
 export OPENCODE_URL="http://127.0.0.1:$opencode_port"
 
 cd "$project_dir"
-pnpm build
+if [[ "$WOLLOKIA_WATCH" == 0 ]]; then pnpm build; fi
 repo_key="$(node -p "require('node:crypto').createHash('sha256').update(process.env.WOLLOKIA_REPO).digest('hex')")"
 export WOLLOKIA_STATE_DIR="${WOLLOKIA_STATE_DIR:-$project_dir/.local-state/$repo_key}"
 mkdir -p -m 700 "$WOLLOKIA_STATE_DIR"

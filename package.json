@@ -28,6 +28,7 @@
     "wollok-ts-cli": "^1.1.1"
   },
   "devDependencies": {
+    "@vitejs/plugin-react": "4.7.0",
     "vite": "^6.1.0"
   }
 }

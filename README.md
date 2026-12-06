@@ -44,6 +44,10 @@ con `pnpm local --devtools /ruta/al/clon-del-ejercicio`. El botón de Ontahí
 abre **Activity** con los nombres y resultados de las operaciones, sin guardar
 el chat ni el código en el registro de diagnóstico.
 
+Para desarrollar la interfaz, usá `pnpm local --watch --devtools /ruta/al/clon-del-ejercicio`.
+Vite actualiza React y CSS en el navegador. Express y OpenCode siguen corriendo
+en la misma sesión. Para aplicar cambios del servidor o del agente, reiniciá el launcher.
+
 `pnpm test` verifica el flujo local con OpenCode simulado y Wollok CLI real.
 El ícono y la paleta provienen del
 [sitio oficial de Wollok](https://github.com/uqbar-project/website-wollok-ts).

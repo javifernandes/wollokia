@@ -7,7 +7,7 @@ import express from 'express';
 import { createConversation } from './conversation/service.mjs';
 import { conversationEntity } from './entities/conversation.ts';
 
-export function createWollokia({ agent, origin, workspace, storage, devtools = false }) {
+export function createWollokia({ agent, origin, workspace, storage, devtools = false, frontend }) {
   const conversation = createConversation({ agent, workspace, storage });
   const application = ontahi({
     storage: createInMemoryDataGraphStorage(), entities: [conversationEntity(conversation, workspace)], tasks: inProcessTasks(),
@@ -29,7 +29,7 @@ export function createWollokia({ agent, origin, workspace, storage, devtools = f
     legacyRuntimeEndpoints: false,
     runtimeProtocol: { receiver, context: () => ({ principal: null }) },
   }));
-  app.use(express.static(fileURLToPath(new URL('../../dist', import.meta.url))));
+  app.use(frontend ?? express.static(fileURLToPath(new URL('../../dist', import.meta.url))));
   app.observeRuns = server => createExpressRuntimeProtocolWebSocketServer({
     server, receiver, context: () => ({ principal: null }),
     authorizeUpgrade: request => request.headers.origin === origin && request.headers.host === new URL(origin).host,

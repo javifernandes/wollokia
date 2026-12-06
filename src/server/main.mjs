@@ -1,4 +1,5 @@
 import { realpath, stat } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createWollokia } from './app.mjs';
@@ -22,12 +23,18 @@ async function main() {
   });
   await agent.check();
   const storage = process.env.WOLLOKIA_STATE_DIR ? await localState(process.env.WOLLOKIA_STATE_DIR) : undefined;
+  const server = createServer();
+  const vite = process.env.WOLLOKIA_WATCH === '1'
+    ? await import('./watch.mjs').then(({ watchFrontend }) => watchFrontend(server))
+    : undefined;
   const app = createWollokia({
     agent, origin, workspace: wollokWorkspace(directory), storage,
     devtools: process.env.WOLLOKIA_DEVTOOLS === '1',
+    frontend: vite?.middlewares,
   });
-  const server = app.listen(port, '127.0.0.1', () => console.log(origin));
+  server.on('request', app);
   app.observeRuns(server);
+  server.listen(port, '127.0.0.1', () => console.log(origin));
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
